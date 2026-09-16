@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark, BookmarkCheck, EyeOff, ExternalLink, Loader2, Check,
   CalendarClock, Baby, Heart, Accessibility, ChevronDown, AlertTriangle,
+  Play, ArrowLeft, Users,
 } from 'lucide-react';
 import { useStore, actions, watchedSet } from '../lib/store.js';
 import {
@@ -12,9 +13,10 @@ import { availability } from '../lib/providers.js';
 import { kidVerdict, VERDICT_TONE } from '../lib/kidsafe.js';
 import { getEnding } from '../data/curated.js';
 import { getRepresentation } from '../lib/representation.js';
+import { peopleFor, creditsFor, sayRole } from '../lib/people.js';
 import { StatusBadge, ProviderRow, HoursChip, Sparkline, Unknown, Reason, Freshness } from './bits.jsx';
 
-export default function ShowDetail({ show, enriched, loading, onClose }) {
+export default function ShowDetail({ show, enriched, loading, onClose, onOpenShow }) {
   const state = useStore();
   const [tab, setTab] = useState('about');
   const [news, setNews] = useState(null);
@@ -89,8 +91,40 @@ export default function ShowDetail({ show, enriched, loading, onClose }) {
         </button>
       </div>
 
+      {/*
+        Watch the trailer, said plainly.
+
+        There was a YouTube link already and it was buried inside an "About that
+        trailer" block that only appears when the trailer came from a search, so
+        most shows had no visible way to go and watch one. This is always here:
+        the embed when we resolved a video, and a search when we did not, which
+        is honest about the difference instead of hiding the second case.
+      */}
+      <div className="px-4 pt-3">
+        <a
+          href={enriched?.trailerKey
+            ? `https://www.youtube.com/watch?v=${enriched.trailerKey}`
+            : `https://www.youtube.com/results?search_query=${
+                encodeURIComponent(`${show.name} ${show.premiered?.slice(0, 4) || ''} trailer`)}`}
+          target="_blank" rel="noreferrer"
+          className="tap flex w-full items-center justify-center gap-2 rounded-xl
+                     border border-rose-400/40 bg-rose-500/15 px-4 text-[14px]
+                     font-semibold text-white active:scale-[.99]"
+        >
+          <Play size={16} fill="currentColor" />
+          {enriched?.trailerKey ? 'Watch the trailer on YouTube' : 'Find the trailer on YouTube'}
+          <ExternalLink size={13} className="text-white/60" />
+        </a>
+        {!enriched?.trailerKey && (
+          <p className="mt-1 text-center text-[11px] text-haze-400">
+            No trailer resolved for this one, so this searches YouTube rather than
+            promising a video that might be the wrong show.
+          </p>
+        )}
+      </div>
+
       <div className="mt-4 flex gap-1 border-b border-white/10 px-4">
-        {[['about', 'About'], ['episodes', 'Episodes'], ['news', 'News']].map(([id, label]) => (
+        {[['about', 'About'], ['people', 'People'], ['episodes', 'Episodes'], ['news', 'News']].map(([id, label]) => (
           <button
             key={id} type="button" onClick={() => setTab(id)}
             className={`tap px-3 text-[13px] font-medium transition
@@ -325,6 +359,10 @@ export default function ShowDetail({ show, enriched, loading, onClose }) {
         </div>
       )}
 
+      {tab === 'people' && (
+        <PeopleTab show={show} onOpenShow={onOpenShow} />
+      )}
+
       {tab === 'episodes' && (
         <EpisodeList show={show} watched={watched} loading={loading}
                      next={next} up={up} prog={prog} />
@@ -517,6 +555,197 @@ function EpisodeList({ show, watched, loading, next, up, prog }) {
       <p className="mt-2 text-[10px] text-haze-400">
         Tap to mark one episode. Double-tap to mark everything up to it. Stored on this phone only.
       </p>
+    </div>
+  );
+}
+
+/**
+ * Who made this, and what else they made.
+ *
+ * The thing a catalogue can do that a streaming service will not: tell you the
+ * person who created the show you loved also made four others, three of which
+ * are on a service the streamer would rather you forgot about.
+ *
+ * Loaded when the tab is opened rather than with the show, because it is two
+ * more requests per show and most people never ask.
+ */
+function PeopleTab({ show, onOpenShow }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [person, setPerson] = useState(null);      // the one being followed
+
+  useEffect(() => {
+    let dead = false;
+    setData(null); setError(null); setPerson(null);
+    peopleFor(show.tvmazeId)
+      .then(r => { if (!dead) (r.meta.ok ? setData(r) : setError('TVmaze did not answer.')); })
+      .catch(e => { if (!dead) setError(e.message); });
+    return () => { dead = true; };
+  }, [show.tvmazeId]);
+
+  if (person) return <PersonView person={person} onBack={() => setPerson(null)} onOpenShow={onOpenShow} />;
+
+  if (error) {
+    return <p className="px-4 py-6 text-[13px] text-haze-400">
+      Could not load the cast and crew right now. {error}
+    </p>;
+  }
+  if (!data) {
+    return <div className="flex items-center gap-2 px-4 py-8 text-haze-400">
+      <Loader2 size={15} className="animate-spin" />
+      <span className="text-[13px]">Looking up who made this…</span>
+    </div>;
+  }
+
+  const { cast, crew } = data;
+  if (!cast.length && !crew.length) {
+    return <p className="px-4 py-6 text-[13px] text-haze-400">
+      TVmaze has no cast or crew recorded for this show.
+    </p>;
+  }
+
+  return (
+    <div className="space-y-5 px-4 py-4">
+      {crew.length > 0 && (
+        <Block title="Made by" icon={<Users size={13} />}>
+          <div className="flex flex-wrap gap-2">
+            {crew.slice(0, 8).map(p => (
+              <PersonChip key={p.id} person={p} sub={p.role} onClick={() => setPerson(p)} />
+            ))}
+          </div>
+        </Block>
+      )}
+      {cast.length > 0 && (
+        <Block title="In it">
+          <div className="flex flex-wrap gap-2">
+            {cast.slice(0, 14).map(p => (
+              <PersonChip
+                key={p.id} person={p}
+                sub={[p.character, p.voice ? 'voice' : null, p.self ? 'as themselves' : null]
+                  .filter(Boolean).join(' · ')}
+                onClick={() => setPerson(p)}
+              />
+            ))}
+          </div>
+        </Block>
+      )}
+      <p className="text-[11px] leading-snug text-haze-400">
+        Tap anyone to see everything else they made or appeared in. Cast order is
+        TVmaze's billing order; crew is filtered to the roles that tell you
+        something about the show rather than every production credit.
+      </p>
+    </div>
+  );
+}
+
+function PersonChip({ person, sub, onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${person.name}${sub ? `, ${sub}` : ''}. See everything they made.`}
+      className="tap flex max-w-full items-center gap-2 rounded-full border border-white/12
+                 bg-white/[.04] py-1 pl-1 pr-3 text-left transition active:scale-95"
+    >
+      {person.image
+        ? <img src={person.image} alt="" loading="lazy"
+               className="h-8 w-8 shrink-0 rounded-full object-cover no-drag" />
+        : <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/10
+                           text-[11px] text-haze-300">
+            {person.name.slice(0, 1)}
+          </span>}
+      <span className="min-w-0">
+        <span className="block truncate text-[12.5px] font-medium">{person.name}</span>
+        {sub && <span className="block truncate text-[10.5px] text-haze-400">{sub}</span>}
+      </span>
+    </button>
+  );
+}
+
+/** Everything one person did, newest first. */
+function PersonView({ person, onBack, onOpenShow }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let dead = false;
+    setData(null); setError(null);
+    creditsFor(person.id)
+      .then(r => { if (!dead) (r.ok ? setData(r) : setError('TVmaze did not answer.')); })
+      .catch(e => { if (!dead) setError(e.message); });
+    return () => { dead = true; };
+  }, [person.id]);
+
+  return (
+    <div className="px-4 py-4">
+      <button type="button" onClick={onBack}
+              className="tap -ml-2 mb-3 flex items-center gap-1.5 pr-3 text-[13px] text-haze-300">
+        <ArrowLeft size={15} />Back to the cast
+      </button>
+
+      <div className="mb-4 flex items-center gap-3">
+        {person.image
+          ? <img src={person.image} alt="" className="h-14 w-14 rounded-full object-cover no-drag" />
+          : <span className="grid h-14 w-14 place-items-center rounded-full bg-white/10 text-lg">
+              {person.name.slice(0, 1)}
+            </span>}
+        <div>
+          <h3 className="text-[19px] font-semibold leading-tight">{person.name}</h3>
+          {(person.role || person.character) && (
+            <p className="text-[12px] text-haze-400">
+              {person.role || person.character}{person.character && person.role ? '' : ' here'}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {error && <p className="text-[13px] text-haze-400">Could not load their credits. {error}</p>}
+      {!data && !error && (
+        <div className="flex items-center gap-2 py-6 text-haze-400">
+          <Loader2 size={15} className="animate-spin" />
+          <span className="text-[13px]">Looking up what else they did…</span>
+        </div>
+      )}
+
+      {data && (
+        data.credits.length <= 1 ? (
+          <p className="text-[13px] text-haze-400">
+            TVmaze has nothing else recorded for {person.name}.
+          </p>
+        ) : (
+          <>
+            <p className="mb-2 text-[12px] text-haze-400">
+              {data.credits.length} credits on TVmaze
+            </p>
+            <div className="space-y-1.5">
+              {data.credits.slice(0, 60).map(c => (
+                <button
+                  key={c.key} type="button"
+                  onClick={() => onOpenShow?.(c)}
+                  className="tap flex w-full items-center gap-3 rounded-xl border border-white/8
+                             bg-white/[.03] p-2 text-left transition active:scale-[.99]"
+                >
+                  {c.poster
+                    ? <img src={c.poster} alt="" loading="lazy"
+                           className="h-14 w-[38px] shrink-0 rounded object-cover no-drag" />
+                    : <span className="h-14 w-[38px] shrink-0 rounded bg-white/8" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">{c.name}</span>
+                    <span className="block truncate text-[11px] text-haze-400">
+                      {sayRole(c.role)}
+                      {c.year ? ` · ${c.year}` : ''}
+                      {c.network ? ` · ${c.network}` : ''}
+                    </span>
+                  </span>
+                  {c.rating != null && (
+                    <span className="shrink-0 text-[11.5px] text-gold">★ {c.rating.toFixed(1)}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </>
+        )
+      )}
     </div>
   );
 }

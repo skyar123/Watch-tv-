@@ -310,6 +310,10 @@ export default function App() {
             enriched={detail.enriched}
             loading={detail.loading}
             onClose={() => setDetail(null)}
+            /* Following a person's credits opens another show in the same
+               sheet. openDetail already handles a partial record by fetching
+               the full one, which is exactly the shape a credit gives us. */
+            onOpenShow={openDetail}
           />
         )}
       </Sheet>
