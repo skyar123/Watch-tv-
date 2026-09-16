@@ -1,14 +1,17 @@
 import { useState } from 'react';
-import { Check, Download, Upload, Trash2, RotateCcw, RefreshCw, Users, Copy } from 'lucide-react';
+import { Check, Download, Upload, Trash2, RotateCcw, RefreshCw, Users, Copy, Share2 }
+  from 'lucide-react';
 import { CATALOGUE } from '../lib/providers.js';
 import { useStore, actions, getRaw } from '../lib/store.js';
 import { syncNow } from '../lib/sync.js';
+import { shareLink } from '../lib/household.js';
 import ProfileBar, { ProfileHint } from '../components/ProfileBar.jsx';
 import { coverage } from '../data/curated.js';
 import { explainTaste } from '../lib/taste.js';
 import { tmdbAvailable } from '../lib/tmdb.js';
 
 export default function SettingsScreen({ onClose, taste, onTeach }) {
+  const [shared, setShared] = useState(false);
   const state = useStore();
   const [imported, setImported] = useState(null);
   const [syncMsg, setSyncMsg] = useState(null);
@@ -78,8 +81,8 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
           <Users size={12} />Share between two phones
         </h3>
         <p className="mb-2 text-[12px] leading-snug text-haze-300">
-          Together only works if both phones can see each other's lists. Sync on
-          one phone, then enter the same code on the other.
+          Together only works if both phones can see each other's lists. Send the
+          link below to the other phone and it joins on open: no code to read out.
         </p>
         {state.household ? (
           <div className="rounded-xl border border-white/12 bg-white/[.04] p-3">
@@ -92,6 +95,28 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
                 <Copy size={14} />
               </button>
             </div>
+            {/* The whole point: one tap, and the other phone is in. */}
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const url = shareLink();
+                  try {
+                    if (navigator.share) await navigator.share({
+                      title: 'Tonight', text: 'Our TV list', url });
+                    else await navigator.clipboard?.writeText(url);
+                    setShared(true);
+                    setTimeout(() => setShared(false), 2200);
+                  } catch { /* the share sheet was dismissed, which is fine */ }
+                }}
+                className="tap flex-1 gap-2 rounded-xl border border-mint/40 bg-mint/15
+                           text-[13px] font-semibold text-mint active:scale-[.99]"
+              >
+                <Share2 size={15} />
+                {shared ? 'Sent' : 'Send the link to the other phone'}
+              </button>
+            </div>
+            <p className="mt-2 break-all text-[10.5px] text-haze-500">{shareLink()}</p>
             <p className="mt-2 text-[11px] text-haze-400">
               {state.lastSyncAt
                 ? `Last synced ${new Date(state.lastSyncAt).toLocaleString()}`

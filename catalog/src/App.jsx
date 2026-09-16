@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BottomNav from './components/BottomNav.jsx';
 import Sheet from './components/Sheet.jsx';
 import ShowDetail from './components/ShowDetail.jsx';
+import FirstRun from './components/FirstRun.jsx';
 import FeedScreen from './screens/FeedScreen.jsx';
 import TonightScreen from './screens/TonightScreen.jsx';
 import MineScreen from './screens/MineScreen.jsx';
@@ -10,9 +11,10 @@ import SearchScreen from './screens/SearchScreen.jsx';
 import SettingsScreen from './screens/SettingsScreen.jsx';
 import TeachScreen from './screens/TeachScreen.jsx';
 import { fetchShow } from './lib/tvmaze.js';
-import { loadCatalogue } from './lib/catalogue.js';
+import { loadCatalogue, loadDelta, applyDelta } from './lib/catalogue.js';
 import { loadVotes } from './lib/votes.js';
 import { loadCast } from './lib/cast.js';
+import { adoptFromUrl } from './lib/household.js';
 import { buildIdf } from './lib/taste.js';
 import { buildKinship } from './lib/kinship.js';
 import { loadRepresentation } from './lib/representation.js';
@@ -77,12 +79,31 @@ export default function App() {
         if (r.ok) setPoolMeta(m => ({ ...m, cast: r.count }));
       });
 
-      await loadCatalogue((shows, meta) => {
+      const { shows: baked } = await loadCatalogue((shows, meta) => {
         buildIdf(shows);          // feature rarity, recomputed as the pool grows
         setPool(shows);
-        setPoolMeta(m => ({ ...meta, votes: m?.votes }));
+        setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast }));
         setLoading(false);
       });
+
+      /**
+       * Then catch up on whatever changed since the build.
+       *
+       * The index is baked, so it ages. TVmaze publishes the exact delta for
+       * the whole database in one request, a scheduled function collects it
+       * nightly, and this folds it in. Last, and never blocking: the feed is
+       * already running by the time it lands, and a stale catalogue is a
+       * perfectly good catalogue.
+       */
+      const delta = await loadDelta();
+      if (delta?.shows?.length) {
+        const { shows: fresh, updated, added } = applyDelta(baked, delta);
+        if (updated || added) {
+          buildIdf(fresh);
+          setPool(fresh);
+          setPoolMeta(m => ({ ...m, delta: { updated, added, at: delta.updatedAt } }));
+        }
+      }
     } catch (e) {
       setPool([]);
       setPoolMeta({ error: e.message });
@@ -280,6 +301,19 @@ export default function App() {
 
   const changes = providerChanges(state);
   const leavingCount = changes.filter(c => c.saved && c.lost.length).length;
+
+  /**
+   * Join the household named in the link, once, before anything else reads it.
+   *
+   * Sharing the app means sharing a URL carrying the household code, so the
+   * second phone is in the household the moment it opens rather than after
+   * someone reads a code out loud. See lib/household.js.
+   */
+  useEffect(() => { adoptFromUrl(); }, []);
+
+  // Ask who is holding this phone, exactly once. Until that is answered every
+  // phone is Skylar, which is how two people spent a week training one profile.
+  if (!state.introSeen) return <FirstRun />;
 
   return (
     <div className="min-h-screen-d bg-ink-950">

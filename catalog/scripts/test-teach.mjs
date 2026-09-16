@@ -8,7 +8,7 @@
  * it, because otherwise nobody ever does.
  */
 import { chromium, devices } from 'playwright';
-import { installLiveApiShim } from './live-shim.mjs';
+import { installLiveApiShim, skipFirstRun } from './live-shim.mjs';
 
 const PROXY = process.env.HTTPS_PROXY
   ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
@@ -22,6 +22,9 @@ const ctx = await browser.newContext({
 });
 const page = await ctx.newPage();
 await installLiveApiShim(page);
+// The app asks who is holding the phone before it shows anything; this
+// test is not about that question. See scripts/live-shim.mjs.
+await skipFirstRun(page);
 
 let fails = 0;
 const check = (n, ok, d = '') => { console.log(`  ${ok ? '✓' : '✗'} ${n}${d ? '  ' + d : ''}`); if (!ok) fails++; };

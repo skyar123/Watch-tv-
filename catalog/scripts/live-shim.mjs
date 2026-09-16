@@ -104,3 +104,25 @@ export async function installLiveApiShim(page, { tmdbKey = process.env.TMDB_API_
 
   return stats;
 }
+
+/**
+ * Skip the "who has this phone?" screen.
+ *
+ * The app asks once, before it shows anything, which is right for two people
+ * sharing a link and wrong for a test that wants to be looking at the feed on
+ * line one. This seeds the answer before any script runs, so a test opts out of
+ * the question rather than clicking through it every time.
+ *
+ * scripts/test-household.mjs deliberately does NOT call this: the question is
+ * the thing it is testing.
+ */
+export async function skipFirstRun(page, { profile = 'p1' } = {}) {
+  await page.addInitScript((active) => {
+    try {
+      const raw = localStorage.getItem('tonight:v2');
+      const s = raw ? JSON.parse(raw) : {};
+      localStorage.setItem('tonight:v2',
+        JSON.stringify({ ...s, active: s.active || active, introSeen: true }));
+    } catch { /* a locked-down storage is the test's problem, not this helper's */ }
+  }, profile);
+}

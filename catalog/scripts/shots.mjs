@@ -9,7 +9,7 @@
  */
 import { chromium, devices } from 'playwright';
 import { mkdirSync } from 'node:fs';
-import { installLiveApiShim } from './live-shim.mjs';
+import { installLiveApiShim, skipFirstRun } from './live-shim.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:4173';
 const OUT = process.env.OUT || 'shots';
@@ -50,6 +50,9 @@ const ctx = await browser.newContext({
 });
 const page = await ctx.newPage();
 const apiStats = await installLiveApiShim(page);
+// The app asks who is holding the phone before it shows anything; this
+// test is not about that question. See scripts/live-shim.mjs.
+await skipFirstRun(page);
 
 const problems = [];
 /**

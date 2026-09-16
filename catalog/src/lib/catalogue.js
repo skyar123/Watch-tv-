@@ -82,6 +82,46 @@ export async function loadCatalogue(onTier) {
   }
 }
 
+/**
+ * Apply the nightly delta over a baked catalogue.
+ *
+ * The baked index is a snapshot and starts ageing the moment it is written.
+ * TVmaze publishes exactly what changed, for the whole database, in one small
+ * request (/updates/shows?since=day: 335 ids today), so a scheduled function
+ * collects those nightly and this merges them in. The app is never more than a
+ * day behind its source without anything being rebuilt or redeployed.
+ *
+ * Replace by id, append what is new, and say what moved. Returns the same
+ * array when the delta is empty, so a caller can tell nothing happened.
+ */
+export function applyDelta(shows, delta) {
+  if (!delta?.shows?.length) return { shows, updated: 0, added: 0 };
+  const byId = new Map(shows.map(s => [s.tvmazeId, s]));
+  let updated = 0, added = 0;
+  for (const row of delta.shows) {
+    const next = hydrate(row);
+    if (byId.has(next.tvmazeId)) updated++; else added++;
+    byId.set(next.tvmazeId, next);
+  }
+  // Keep the baked order and put genuinely new shows on the end; the ranker
+  // sorts everything anyway, so this only has to be stable and cheap.
+  const out = shows.map(s => byId.get(s.tvmazeId) || s);
+  const seen = new Set(shows.map(s => s.tvmazeId));
+  for (const row of delta.shows) if (!seen.has(row.i)) out.push(byId.get(row.i));
+  return { shows: out, updated, added };
+}
+
+/** Fetch the delta. Never fatal: a stale catalogue still works. */
+export async function loadDelta(url = '/api/catalogue-delta') {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 /** Local search over the loaded catalogue — instant, offline, no request. */
 export function searchLocal(shows, q, limit = 40) {
   const needle = q.trim().toLowerCase();

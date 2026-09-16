@@ -11,7 +11,7 @@
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { chromium, devices } from 'playwright';
-import { installLiveApiShim } from './live-shim.mjs';
+import { installLiveApiShim, skipFirstRun } from './live-shim.mjs';
 import { hydrate } from '../src/lib/catalogue.js';
 import { buzzing, femaleLed, queer } from '../src/lib/collections.js';
 import { useCast } from '../src/lib/cast.js';
@@ -87,6 +87,9 @@ const ctx = await browser.newContext({
 });
 const page = await ctx.newPage();
 await installLiveApiShim(page);
+// The app asks who is holding the phone before it shows anything; this
+// test is not about that question. See scripts/live-shim.mjs.
+await skipFirstRun(page);
 await page.goto(process.env.BASE || 'http://localhost:4173',
                 { waitUntil: 'domcontentloaded', timeout: 45000 });
 await page.waitForSelector('.feed-card', { timeout: 30000 });

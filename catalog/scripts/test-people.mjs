@@ -7,7 +7,7 @@
  * straight to the trailer.
  */
 import { chromium, devices } from 'playwright';
-import { installLiveApiShim } from './live-shim.mjs';
+import { installLiveApiShim, skipFirstRun } from './live-shim.mjs';
 
 const PROXY = process.env.HTTPS_PROXY
   ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
@@ -25,6 +25,9 @@ const ctx = await browser.newContext({
 });
 const page = await ctx.newPage();
 await installLiveApiShim(page);
+// The app asks who is holding the phone before it shows anything; this
+// test is not about that question. See scripts/live-shim.mjs.
+await skipFirstRun(page);
 await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 45000 });
 await page.waitForSelector('.feed-card', { timeout: 30000 });
 await page.waitForFunction(() => !document.body.textContent.includes('loading more'),
