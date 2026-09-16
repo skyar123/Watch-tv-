@@ -11,6 +11,8 @@ import SettingsScreen from './screens/SettingsScreen.jsx';
 import TeachScreen from './screens/TeachScreen.jsx';
 import { fetchShow } from './lib/tvmaze.js';
 import { loadCatalogue } from './lib/catalogue.js';
+import { loadVotes } from './lib/votes.js';
+import { loadCast } from './lib/cast.js';
 import { buildIdf } from './lib/taste.js';
 import { buildKinship } from './lib/kinship.js';
 import { loadRepresentation } from './lib/representation.js';
@@ -57,10 +59,28 @@ export default function App() {
       // starts, then the rest. The old code fetched /shows?page=0 at runtime —
       // 250 shows out of 94,500 — which is why nothing here could ever feel
       // like a real recommendation.
+      /**
+       * Real vote counts, alongside the catalogue rather than after it.
+       *
+       * Every rating here is a TVmaze average with no sample size, so the
+       * ranker had to shrink ratings using popularity as a stand-in for how
+       * many people voted. IMDb publishes the real number free and keyless;
+       * see lib/votes.js. It is 318 kB and not worth blocking the feed for, so
+       * it lands when it lands and the next rank picks it up.
+       */
+      loadVotes().then(r => {
+        if (r.ok) setPoolMeta(m => ({ ...m, votes: r.count }));
+      });
+      // Billed leads, for the Female-led collection. Same deal: a side file
+      // that lands when it lands rather than something the feed waits on.
+      loadCast().then(r => {
+        if (r.ok) setPoolMeta(m => ({ ...m, cast: r.count }));
+      });
+
       await loadCatalogue((shows, meta) => {
         buildIdf(shows);          // feature rarity, recomputed as the pool grows
         setPool(shows);
-        setPoolMeta(meta);
+        setPoolMeta(m => ({ ...meta, votes: m?.votes }));
         setLoading(false);
       });
     } catch (e) {

@@ -130,8 +130,15 @@ await page.waitForFunction(() => !document.body.textContent.includes('loading mo
 await page.waitForTimeout(1500);
 
 console.log('\nin the app');
-const shownTotal = await page.locator('span', { hasText: /\/ 32,/ }).count();
-check('the feed counter shows the whole catalogue', shownTotal > 0);
+// Derived, not hardcoded: this assertion said "/ 32," and silently went stale
+// the moment the catalogue grew, reporting a failure that was really the
+// catalogue doing what it was asked to do.
+const counter = await page.locator('span', { hasText: /^\s*1 \/ [\d,]+/ }).first()
+  .innerText().catch(() => '');
+const shown = Number((counter.match(/1 \/ ([\d,]+)/)?.[1] || '0').replace(/,/g, ''));
+check('the feed counter shows the whole catalogue',
+      Math.abs(shown - catalogue.length) <= 2,
+      `counter says ${shown.toLocaleString()}, catalogue is ${catalogue.length.toLocaleString()}`);
 
 await page.locator('button[aria-label="Switch to the grid"]').click();
 await page.waitForTimeout(900);

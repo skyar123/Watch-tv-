@@ -3,6 +3,7 @@ import { Bookmark, BookmarkCheck, EyeOff, Info, Sparkles, Heart, X, Check } from
 import TrailerLayer from './TrailerLayer.jsx';
 import { StatusBadge, ProviderRow, HoursChip, Unknown } from './bits.jsx';
 import { useSwipe } from '../lib/useSwipe.js';
+import { ratingOf, saySample } from '../lib/votes.js';
 
 /**
  * One show, one screen.
@@ -233,7 +234,22 @@ function FeedCard({
 
           <p className="text-shadow-soft mt-1 text-[12.5px] text-haze-200">
             {[year, show.network, show.genres?.slice(0, 2).join(' · ')].filter(Boolean).join('  ·  ')}
-            {show.rating != null && <span className="ml-2 text-gold">★ {show.rating.toFixed(1)}</span>}
+            {/* The real rating, with how many people are behind it. A 9.2 from
+                41 voters and a 9.2 from 2.7 million looked identical before,
+                and one of them was Nation's Dumbest sitting at the top of the
+                feed on 269 votes. */}
+            {(() => {
+              const r = ratingOf(show);
+              if (!r) return null;
+              return (
+                <span className="ml-2 text-gold">
+                  ★ {r.value.toFixed(1)}
+                  {r.votes != null && (
+                    <span className="ml-1 text-[11px] text-haze-400">{saySample(r.votes)}</span>
+                  )}
+                </span>
+              );
+            })()}
           </p>
 
           {show.summary && (

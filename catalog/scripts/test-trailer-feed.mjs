@@ -48,7 +48,15 @@ await page.addInitScript(() => {
       }, 30);
     }
     mute() { this.muted = true; }
-    unMute() { this.muted = false; }
+    /**
+     * The stub honours unMute unless the page asked it not to, which is how a
+     * browser refusing to unmute outside a user gesture is simulated. That
+     * refusal is the real iOS behaviour and it is what made the speaker icon
+     * lie about the sound being on.
+     */
+    unMute() { if (!window.__refuseUnmute) this.muted = false; }
+    isMuted() { return this.muted; }
+    setVolume() {}
     playVideo() { this.playing = true; }
     destroy() { this.destroyed = true; this.playing = false; }
   }
@@ -91,13 +99,38 @@ if (p1[0]) {
 }
 
 console.log('unmute control');
-const unmute = page.locator('button[aria-label="Unmute trailer"]');
+const unmute = page.locator('button[aria-label="Turn the sound on"]');
 if (await unmute.count()) {
   await unmute.first().click();
   await page.waitForTimeout(200);
   const m = await page.evaluate(() => window.__players.filter(p => !p.destroyed).map(p => p.muted));
   check('tap-to-unmute reaches the player', m[0] === false, `muted=${m[0]}`);
 } else { check('unmute control rendered', false, 'button not found'); }
+
+/**
+ * And the case that was broken: the browser refuses.
+ *
+ * iOS only honours unmuting inside a user gesture, so every card after the
+ * first built its player programmatically and the unMute() call was silently
+ * ignored. The old code called it and believed it, so you turned the sound on,
+ * scrolled, and got silence from a speaker icon that said the sound was on.
+ */
+console.log('a refused unmute must not be reported as sound');
+await page.evaluate(() => { window.__refuseUnmute = true; });
+// Mute, then try to turn it back on against a player that will not comply.
+const muteBtn = page.locator('button[aria-label="Mute the trailer"]');
+if (await muteBtn.count()) {
+  await muteBtn.first().click();
+  await page.waitForTimeout(250);
+  await page.locator('button[aria-label="Turn the sound on"]').first().click();
+  await page.waitForTimeout(700);
+  const said = await page.locator('button[aria-label*="Sound is blocked"]').count();
+  check('the button admits the sound did not come on', said === 1,
+        said ? 'says "tap for sound"' : 'still claims to be unmuted');
+} else {
+  check('the button admits the sound did not come on', false, 'no mute button to test with');
+}
+await page.evaluate(() => { window.__refuseUnmute = false; });
 
 console.log('scrolling tears the old player down');
 const sc = page.locator('.feed-scroll');

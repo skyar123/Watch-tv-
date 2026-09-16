@@ -34,6 +34,7 @@ import { kinshipReason } from './kinship.js';
 import { totalTime, regular, cliffhangerRisk, shapeOfShow } from './derive.js';
 import { getEnding } from '../data/curated.js';
 import { sessionPenalty } from './session.js';
+import { ratingOf, saySample, PRIOR } from './votes.js';
 import { featuresOf, prettyFeature } from './taste.js';
 
 /* ─────────────────────────────────────────────────────── commitment ───── */
@@ -189,15 +190,21 @@ export function scoreCandidate(show, ctx) {
   //    popularity measure and stands in for sample size: a rating on a
   //    weight-5 show is pulled most of the way back to the 7.0 median, while a
   //    rating on a weight-95 show is left almost alone.
-  if (show.rating != null) {
-    const PRIOR = 7.0, K = 25;
-    const w = show.weight ?? 0;
-    const shrunk = (w * show.rating + K * PRIOR) / (w + K);
-    const value = (shrunk - PRIOR) * 1.6;
+  const rated = ratingOf(show);
+  if (rated) {
+    // The shrinkage now uses the REAL number of voters where IMDb has one. It
+    // used to use TVmaze's popularity weight as a stand-in, which is
+    // directionally right and wildly noisy: checked against real counts, the
+    // weight 90-100 band runs from 8 votes to 2,675,589. A show with eight
+    // votes and a show with two and a half million were being treated as
+    // equally certain. See lib/votes.js.
+    const value = (rated.shrunk - PRIOR) * 1.6;
     terms.push(term('rated', value,
-      w >= 40
-        ? `rated ${show.rating.toFixed(1)} on TVmaze`
-        : `rated ${show.rating.toFixed(1)}, but by few enough people to be uncertain`));
+      rated.source === 'imdb'
+        ? `rated ${rated.value.toFixed(1)} by ${saySample(rated.votes)} on IMDb`
+        : rated.value != null && (show.weight ?? 0) >= 40
+          ? `rated ${rated.value.toFixed(1)} on TVmaze`
+          : `rated ${rated.value.toFixed(1)}, but by few enough people to be uncertain`));
   } else {
     // 3b. Nobody has rated it.
     //

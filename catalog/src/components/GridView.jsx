@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, BookmarkCheck, X, Check, SlidersHorizontal } from 'lucide-react';
 import { ageOf } from '../lib/rank.js';
 import { STREAMERS, MINE } from '../lib/services.js';
+import { COLLECTIONS } from '../lib/collections.js';
+import { ratingOf } from '../lib/votes.js';
 
 /**
  * The 2-up grid.
@@ -36,6 +38,7 @@ export default function GridView({
   shows, saved, onOpenShow, onSave, onHide, scrollRef,
   services = [], activeService = null, onService,
   subscribed, onToggleService, mineCount = 0,
+  collections = {}, activeCollection = null, onCollection, reasons = null,
 }) {
   // Row height is derived from the measured width rather than assumed, because
   // it has to match the real tiles exactly or the placeholders shift the grid.
@@ -90,6 +93,8 @@ export default function GridView({
         paddingBottom: 'calc(env(safe-area-inset-bottom) + 5.5rem)',
       }}
     >
+      {/* Collections first: they are ways of deciding, and a service is not. */}
+      <CollectionRow counts={collections} active={activeCollection} onPick={onCollection} />
       {services.length > 0 && (
         <ServiceRow
           services={services} active={activeService} onPick={onService}
@@ -113,6 +118,7 @@ export default function GridView({
               show={show}
               eager={i < 6}
               saved={Boolean(saved[show.key])}
+              reason={reasons?.get(show.key)}
               onOpen={() => onOpenShow(show, i)}
               onSave={() => onSave(show)}
               onHide={() => onHide(show)}
@@ -124,7 +130,7 @@ export default function GridView({
   );
 }
 
-function Tile({ show, saved, eager, onOpen, onSave, onHide }) {
+function Tile({ show, saved, eager, reason, onOpen, onSave, onHide }) {
   const year = show.premiered ? String(show.premiered).slice(0, 4) : null;
 
   // The one thing worth saying at this size. A tile has room for a badge, not
@@ -135,8 +141,12 @@ function Tile({ show, saved, eager, onOpen, onSave, onHide }) {
     if (age?.unaired) return { text: 'Not out yet', tone: 'text-haze-300 border-white/15' };
     if (age && age.months < 4) return { text: 'New', tone: 'text-mint border-mint/40' };
     if (show.airing) return { text: 'On air', tone: 'text-gold border-gold/40' };
-    if (show.rating != null && show.rating >= 8.3) {
-      return { text: show.rating.toFixed(1), tone: 'text-gold border-gold/40' };
+    // A rating badge is only worth showing when the rating means something.
+    // With real vote counts that is a sample-size test rather than a guess:
+    // 8.7 from 40 people is not a recommendation.
+    const r = ratingOf(show);
+    if (r && r.value >= 8.3 && (r.votes == null ? (show.weight ?? 0) >= 70 : r.votes >= 500)) {
+      return { text: r.value.toFixed(1), tone: 'text-gold border-gold/40' };
     }
     return null;
   }, [show]);
@@ -173,8 +183,11 @@ function Tile({ show, saved, eager, onOpen, onSave, onHide }) {
             <p className="line-clamp-2 text-[12.5px] font-medium leading-tight text-white">
               {show.name}
             </p>
-            <p className="mt-0.5 truncate text-[10.5px] text-haze-400">
-              {[year, show.network].filter(Boolean).join(' · ')}
+            {/* In a collection the tile says WHY it is there. A row of shows
+                with no stated reason is a streaming service's "Trending Now",
+                which is a claim nobody can check. */}
+            <p className={`mt-0.5 text-[10.5px] ${reason ? 'line-clamp-2 text-mint/90' : 'truncate text-haze-400'}`}>
+              {reason || [year, show.network].filter(Boolean).join(' · ')}
             </p>
           </div>
           {badge && (
@@ -337,5 +350,47 @@ function Chip({ children, active, colour, yours, onClick, label }) {
       )}
       {children}
     </button>
+  );
+}
+
+/**
+ * The collection row.
+ *
+ * Deliberately above the services, because "what is everyone talking about"
+ * and "what has a woman at the centre of it" are ways of deciding and
+ * "who broadcasts it" is not.
+ *
+ * Each chip carries its real count, and picking one makes every tile explain
+ * itself: the headline that put a show in Getting buzz, the actor whose name
+ * put it in Female-led. A row of shows with no stated reason is exactly the
+ * thing this app exists not to be.
+ */
+function CollectionRow({ counts, active, onPick }) {
+  const current = COLLECTIONS.find(c => c.id === active);
+  return (
+    <div className="-mx-2 mb-1.5 px-2">
+      <div className="flex gap-1.5 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}
+           role="group" aria-label="Collections">
+        {COLLECTIONS.map(c => {
+          const n = counts[c.id];
+          return (
+            <Chip key={c.id} active={active === c.id}
+                  onClick={() => onPick?.(active === c.id ? null : c.id)}
+                  label={`${c.name}. ${c.blurb}`}>
+              <span aria-hidden="true">{c.emoji}</span>
+              {c.name}
+              {n > 0 && (
+                <span className={active === c.id ? 'text-white/70' : 'text-haze-500'}>
+                  {n.toLocaleString()}
+                </span>
+              )}
+            </Chip>
+          );
+        })}
+      </div>
+      {current && (
+        <p className="pb-1 text-[11px] leading-snug text-haze-400">{current.blurb}</p>
+      )}
+    </div>
   );
 }

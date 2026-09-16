@@ -81,6 +81,10 @@ const EMPTY = {
   // everything. Shared rather than per-profile, because it is a view of the
   // catalogue and not a fact about a person.
   serviceFilter: null,
+  /** A collection id from lib/collections.js, or null. Not persisted across
+      sessions on purpose: buzz is about right now, and reopening the app a
+      week later into a stale one would be worse than opening into the feed. */
+  collectionFilter: null,
   profiles: {
     p1: emptyProfile('Skylar', '🌙'),
     p2: emptyProfile('Anja', '✨'),
@@ -172,6 +176,7 @@ export function view(s = state) {
       hideUnavailable: s.hideUnavailable,
       feedView: s.feedView || 'feed',
       serviceFilter: s.serviceFilter ?? null,
+      collectionFilter: s.collectionFilter ?? null,
       lastSyncAt: s.lastSyncAt,
       // Who else is on this link, for the Together copy.
       others: people.filter(([k]) => k !== id).map(([k, p]) => ({ id: k, ...p })),
@@ -189,6 +194,7 @@ export function view(s = state) {
     hideUnavailable: s.hideUnavailable,
     feedView: s.feedView || 'feed',
     serviceFilter: s.serviceFilter ?? null,
+    collectionFilter: s.collectionFilter ?? null,
     lastSyncAt: s.lastSyncAt,
     others: people.map(([k, p]) => ({ id: k, ...p })),
     // Union: you watch together on one screen, so either subscription works.
@@ -380,6 +386,7 @@ export const actions = {
   setHideUnavailable(v) { commit({ ...state, hideUnavailable: Boolean(v) }); },
   setFeedView(v) { commit({ ...state, feedView: v === 'grid' ? 'grid' : 'feed' }); },
   setServiceFilter(id) { commit({ ...state, serviceFilter: id || null }); },
+  setCollectionFilter(id) { commit({ ...state, collectionFilter: id || null }); },
   /**
    * Remember that a card went past, and forget it again.
    *

@@ -39,7 +39,10 @@ const activeProfile = () => page.evaluate(() => {
   return s.profiles?.[s.active] || {};
 });
 const before = Object.keys((await activeProfile()).saved || {}).length;
-await page.locator('.feed-card button[aria-label*="Save to your list"]').first().click();
+// The rail labels are the words on the card now ("Save" / "Saved"), not the
+// old sentence-length aria-labels, because every control carries a visible
+// name and the two should not say different things.
+await page.locator('.feed-card button[aria-label="Save"]').first().click();
 await page.waitForTimeout(300);
 const after = Object.keys((await activeProfile()).saved || {}).length;
 check('save writes to storage', after === before + 1, `${before} → ${after}`);
@@ -117,6 +120,13 @@ check('hidden show left the feed', nowFirst !== firstName, `"${firstName}" → "
 const hidden = Object.keys((await activeProfile()).notForMe || {}).length;
 check('hide persisted', hidden === 1, `${hidden} hidden`);
 
+// Save something first, so the round-trip check at the end has something to
+// prove. Hiding a show deliberately clears its save (so Undo can put it back),
+// and by this point the earlier save had been hidden away: the assertion was
+// comparing zero to zero and would have passed with storage wiped.
+await page.locator('.feed-card button[aria-label="Save"]').first().click();
+await page.waitForTimeout(400);
+
 console.log('profiles keep separate lists');
 await page.locator('nav button', { hasText: 'Mine' }).click();
 await page.waitForTimeout(500);
@@ -158,7 +168,8 @@ await page.locator('button', { hasText: 'Skylar' }).first().click();
 await page.waitForTimeout(500);
 const backP1 = await activeProfile();
 check("the first person's saves survived the round trip",
-  Object.keys(backP1.saved || {}).length === savedAsP1, `${Object.keys(backP1.saved || {}).length}`);
+  savedAsP1 > 0 && Object.keys(backP1.saved || {}).length === savedAsP1,
+  `${Object.keys(backP1.saved || {}).length} of ${savedAsP1}`);
 check("and their progress", (await countWatched()) === 3, 'episodes still marked');
 
 console.log(`\n${fails ? `${fails} failure(s)` : 'all interactions behave'}`);

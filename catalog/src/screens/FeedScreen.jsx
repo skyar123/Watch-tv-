@@ -12,6 +12,9 @@ import { featuresOf } from '../lib/taste.js';
 import { Freshness } from '../components/bits.jsx';
 import { bucketOf, bucketName, countByService, subscribedIds, serviceById, MINE }
   from '../lib/services.js';
+import { buzzing, femaleLed, queer, COLLECTIONS } from '../lib/collections.js';
+import { buildShowMatcher } from '../lib/newsmatch.js';
+import { castLoaded } from '../lib/cast.js';
 import { resolveId, fetchTrailer, fetchProviders, fetchShowExtra, backdropUrl } from '../lib/tmdb.js';
 import { getEnding } from '../data/curated.js';
 import { cliffhangerRisk } from '../lib/derive.js';
@@ -61,12 +64,71 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
   /** The service ids behind this profile's subscription list. */
   const mineIds = useMemo(() => subscribedIds(state.services), [state.services]);
 
+  /**
+   * Press coverage, for the Getting buzz collection.
+   *
+   * Fetched once and only when a collection is first opened, because it is a
+   * request to thirteen outlets and the feed does not need it to work. The
+   * matcher is the same one the News screen uses, so a show is in Getting buzz
+   * because a named publication wrote about it, with the headline attached.
+   */
+  const [articles, setArticles] = useState(null);
+  const wantNews = state.collectionFilter === 'buzz';
+  useEffect(() => {
+    if (!wantNews || articles || !shows.length) return;
+    let dead = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/news?limit=90');
+        const doc = await res.json();
+        const match = buildShowMatcher(shows, []);
+        if (!dead) setArticles((doc.items || []).map(a => ({ ...a, shows: match(a) })));
+      } catch { if (!dead) setArticles([]); }
+    })();
+    return () => { dead = true; };
+  }, [wantNews, articles, shows]);
+
+  /**
+   * The collections, computed from the whole catalogue rather than the filtered
+   * list, so the counts on the chips do not shrink while you use them.
+   *
+   * Each entry keeps its reason, which the tiles render. A row of shows with no
+   * stated reason is a streaming service's "Trending Now": a claim nobody can
+   * check.
+   */
+  const collected = useMemo(() => {
+    const out = {};
+    out.queer = queer(shows);
+    out.female = castLoaded() ? femaleLed(shows) : [];
+    out.buzz = articles ? buzzing(shows, articles) : [];
+    return out;
+  }, [shows, articles]);
+
+  const collectionCounts = useMemo(() => ({
+    buzz: collected.buzz.length,
+    female: collected.female.length,
+    queer: collected.queer.length,
+  }), [collected]);
+
+  /** show key -> the sentence explaining why it is in the open collection. */
+  const reasons = useMemo(() => {
+    const list = collected[state.collectionFilter];
+    if (!list) return null;
+    return new Map(list.map(e => [e.show.key, e.why]));
+  }, [collected, state.collectionFilter]);
+
   const visible = useMemo(() => {
-    const kept = shows.filter(s => !state.notForMe[s.key]);
+    // A collection replaces the ranking order with its own, because "what the
+    // press is writing about" is itself an ordering and re-sorting it by taste
+    // would bury the thing that made it a collection.
+    const base = state.collectionFilter && collected[state.collectionFilter]?.length
+      ? collected[state.collectionFilter].map(e => e.show)
+      : shows;
+    const kept = base.filter(s => !state.notForMe[s.key]);
     if (!state.serviceFilter) return kept;
     if (state.serviceFilter === MINE) return kept.filter(s => mineIds.has(bucketOf(s)));
     return kept.filter(s => bucketOf(s) === state.serviceFilter);
-  }, [shows, state.notForMe, state.serviceFilter, mineIds]);
+  }, [shows, state.notForMe, state.serviceFilter, state.collectionFilter, collected, mineIds]);
 
   // Counted over everything, so the chip does not shrink while you use it.
   const mineCount = useMemo(
@@ -395,6 +457,11 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
                 Showing one anyway would be a number that means nothing. */}
             {isGrid ? `${visible.length.toLocaleString()} shows`
                     : `${(activeIdx + 1).toLocaleString()} / ${visible.length.toLocaleString()}`}
+            {state.collectionFilter && (
+              <span className="text-mint"> · {
+                COLLECTIONS.find(c => c.id === state.collectionFilter)?.name
+              }</span>
+            )}
             {state.serviceFilter
               ? <span className="text-mint"> · {bucketName(state.serviceFilter)}</span>
               : meta?.total > visible.length && (
@@ -449,6 +516,10 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
           subscribed={mineIds}
           onToggleService={toggleService}
           mineCount={mineCount}
+          collections={collectionCounts}
+          activeCollection={state.collectionFilter}
+          onCollection={id => actions.setCollectionFilter(id)}
+          reasons={reasons}
           onSave={handleSave}
           onHide={handleHide}
         />
