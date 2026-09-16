@@ -51,12 +51,26 @@ import { useCallback, useRef, useState } from 'react';
  * so it records that and the card asks before treating a click as a tap.
  */
 
-const DECIDE_PX = 12;       // total travel before we are willing to decide at all
-const DOMINANCE = 1.7;      // one axis must beat the other by this to win it
-const GIVE_UP_PX = 34;      // still ambiguous at this distance: it is a scroll
+/**
+ * LOOSENED, because the report from a real thumb was that the swipe did not
+ * work, and the numbers here were tuned against a test harness that drags in
+ * perfectly straight lines. A mouse moves along the hypotenuse; a thumb pivots
+ * from a knuckle and arcs. The 30-degree cone that looked generous on paper
+ * throws away a lot of real gestures, and the 88px commit asks for most of the
+ * width of the phone.
+ *
+ * The other half of the answer is that the swipe is no longer load-bearing.
+ * Every action it performs now has a labelled button on the card, so this can
+ * be forgiving and occasionally wrong instead of strict and occasionally
+ * useless: a gesture that does nothing is the worst of the options, and the
+ * cost of a mistaken one is a single tap on Undo.
+ */
+const DECIDE_PX = 9;        // total travel before we are willing to decide at all
+const DOMINANCE = 1.25;     // one axis must beat the other by this to win it
+const GIVE_UP_PX = 46;      // still ambiguous at this distance: it is a scroll
 const TAP_SLOP_PX = 8;      // beyond this the gesture was a drag, not a tap
-const COMMIT_PX = 88;       // past this on release, the swipe counts
-const FLICK_VELOCITY = 0.5; // px/ms, so a fast short flick counts too
+const COMMIT_PX = 64;       // past this on release, the swipe counts
+const FLICK_VELOCITY = 0.4; // px/ms, so a fast short flick counts too
 
 /**
  * The card's travel, with the decision deadzone taken out.
@@ -160,7 +174,7 @@ export function useSwipe({ onLike, onHide, enabled = true } = {}) {
     if (s.axis !== 'x') return;
 
     const committed = Math.abs(travelled) > COMMIT_PX ||
-                      (velocity > FLICK_VELOCITY && Math.abs(travelled) > 40);
+                      (velocity > FLICK_VELOCITY && Math.abs(travelled) > 28);
     if (committed) finish(travelled > 0 ? 'like' : 'hide');
   }, [finish]);
 

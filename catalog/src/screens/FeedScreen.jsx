@@ -316,9 +316,35 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
 
   const handleOpen = useCallback(show => onOpen(show, enrichment[show.key]), [onOpen, enrichment]);
   const handleSave = useCallback((show, opts) => {
-    if (opts?.viaSwipe) { recordSwipe(featuresOf(show), true); actions.save(show, opts); }
-    else actions.toggleSave(show);
+    if (opts?.viaSwipe || opts?.viaDoubleTap) {
+      recordSwipe(featuresOf(show), true);
+      actions.save(show, opts);
+    } else actions.toggleSave(show);
   }, []);
+
+  /**
+   * "I watched it" and "I loved it", from the card.
+   *
+   * These are the two strongest things a person can tell a recommender, and
+   * until now the only way to say either was the seeding screen. In the taste
+   * model a finish is worth 3 and being loved is worth 4, against 1.6 for a
+   * save, so one tap here moves the feed further than a dozen swipes.
+   *
+   * Both toggle. Marking a show watched by accident and being unable to take it
+   * back would poison the profile permanently, and the profile is the product.
+   */
+  const handleWatched = useCallback(show => {
+    const isWatched = Boolean(state.watched[show.key]);
+    actions.declareFinished(show, { on: !isWatched });
+    if (!isWatched) recordSwipe(featuresOf(show), true);
+  }, [state.watched]);
+
+  const handleLoved = useCallback(show => {
+    const isLoved = Boolean(state.saved[show.key]?.loved);
+    // Loving something implies having seen it, which is why this writes both.
+    if (isLoved) actions.toggleSave(show);
+    else { actions.declareFinished(show, { loved: true, on: true }); recordSwipe(featuresOf(show), true); }
+  }, [state.saved]);
   const handleHide = useCallback(show => {
     recordSwipe(featuresOf(show), false);
     actions.notForMe(show);
@@ -464,7 +490,11 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
                 onOpen={handleOpen}
                 onSave={handleSave}
                 onHide={handleHide}
+                onWatched={handleWatched}
+                onLoved={handleLoved}
                 saved={Boolean(state.saved[show.key])}
+                watched={Boolean(state.watched[show.key])}
+                loved={Boolean(state.saved[show.key]?.loved)}
               />
             </div>
           );

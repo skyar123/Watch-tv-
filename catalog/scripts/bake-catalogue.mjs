@@ -73,11 +73,31 @@ const recentCutoff = (() => {
 const isRecent = s => Boolean(s.premiered) && s.premiered >= recentCutoff;
 const airing = s => Boolean(s._links?.nextepisode);   // an episode is still scheduled
 
-const ADMIT = s => Boolean(s.image?.medium) && (
-  s.rating?.average != null ||
-  (s.weight ?? 0) >= 60 ||
-  (isRecent(s) && ((s.weight ?? 0) >= RECENT_WEIGHT || airing(s)))
-);
+/**
+ * ARTWORK IS THE WHOLE BAR NOW, and the popularity test is gone.
+ *
+ * Asked whether the catalogue really had everything, the answer was no and the
+ * gap was large. TVmaze holds 89,985 shows. The old rule kept 32,138 and
+ * dropped 57,847, and characterising every dropped row showed what that cost:
+ * 5,461 had no artwork at all, but 34,539 had artwork and were cut purely for
+ * having no rating and a weight under 60. Among them were 6,486 shows on
+ * services someone here subscribes to, and a weight of 59 was doing the
+ * cutting: Knightmare, The Adventure Game, Bramwell, Ray Mears' Country Tracks.
+ * There is nothing wrong with those shows. They are just old enough and small
+ * enough that nobody is looking them up on TVmaze this week, and weight
+ * measures exactly that.
+ *
+ * So the only thing a show has to have is a picture, because a card with no
+ * picture is not something this app can show you. That is a product rule about
+ * the feed rather than a judgement about the show, and search still queries
+ * TVmaze live, so the 8,736 without artwork remain findable by name.
+ *
+ * Popularity did not stop mattering; it stopped being a gate. It is still the
+ * sort key, still the shrinkage term on ratings, and still the decaying prior
+ * in the ranker. The difference is that a show it ranks low is now at the
+ * bottom of a list you can reach rather than absent from one you cannot.
+ */
+const ADMIT = s => Boolean(s.image?.medium);
 
 /**
  * ADMISSION IS SELECTIVE. MEMBERSHIP IS STICKY. Here is why.
@@ -220,10 +240,9 @@ const meta = {
   // What was deliberately left out, so a missing show is explicable rather
   // than mysterious. Search still queries TVmaze live, so nothing is
   // unreachable — it just is not in the ranking pool.
-  filter: `has a poster AND (has a rating OR popularity weight >= 60 OR ` +
-          `(premiered since ${recentCutoff} AND (weight >= ${RECENT_WEIGHT} OR still airing)))` +
-          `, OR it was in the previous index and still has a poster, because` +
-          ` TVmaze's weight moves by 30 points overnight and membership must not`,
+  filter: 'has a poster. That is the whole rule: a card with no picture is not ' +
+          'something the feed can show. Search still queries TVmaze live, so ' +
+          'shows without artwork are findable by name, just not browsable.',
   dropped: seen - kept.length,
   note: 'Sorted by TVmaze popularity weight, then rating. Abbreviated fields; see src/lib/catalogue.js.',
 };

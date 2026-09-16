@@ -1,5 +1,5 @@
-import { memo, useRef } from 'react';
-import { Bookmark, BookmarkCheck, EyeOff, Info, Sparkles, Heart, X } from 'lucide-react';
+import { memo, useRef, useState, useCallback } from 'react';
+import { Bookmark, BookmarkCheck, EyeOff, Info, Sparkles, Heart, X, Check } from 'lucide-react';
 import TrailerLayer from './TrailerLayer.jsx';
 import { StatusBadge, ProviderRow, HoursChip, Unknown } from './bits.jsx';
 import { useSwipe } from '../lib/useSwipe.js';
@@ -17,6 +17,7 @@ import { useSwipe } from '../lib/useSwipe.js';
 function FeedCard({
   show, active, enriched, trailerKey, availability, time,
   muted, onToggleMute, onOpen, onSave, onHide, saved, index,
+  watched, loved, onWatched, onLoved,
 }) {
   const backdrop = enriched?.backdrop || show.backdrop || show.poster;
   const year = show.premiered?.slice(0, 4);
@@ -27,21 +28,41 @@ function FeedCard({
     enabled: active,
   });
 
-  // Double-tap to like, the gesture everyone already has in their thumbs.
+  /**
+   * Double-tap to heart, the way every video app does it.
+   *
+   * It used to call swipe.trigger('like'), which runs the fly-off animation and
+   * throws the card off the side of the screen. That is right for a swipe and
+   * wrong for a double-tap: you meant to mark this one, not to move on from it.
+   * Now it hearts in place, bursts, and leaves you looking at the show you just
+   * said you liked.
+   */
   const lastTap = useRef(0);
+  const tapTimer = useRef(0);
+  const [burst, setBurst] = useState(0);
+
+  const heartIt = useCallback(() => {
+    setBurst(n => n + 1);
+    if (!saved) onSave(show, { viaSwipe: false, viaDoubleTap: true });
+  }, [saved, onSave, show]);
+
   const onCardTap = () => {
     // A drag ends in a click too. Without this, pulling the feed upwards with
     // a finger on the artwork opened the detail sheet instead of scrolling,
     // which made the whole card feel like it was fighting back.
     if (swipe.wasDrag()) return;
     const now = Date.now();
-    if (now - lastTap.current < 280) {
+    if (now - lastTap.current < 300) {
       lastTap.current = 0;
-      swipe.trigger('like');
+      clearTimeout(tapTimer.current);       // cancel the pending single-tap open
+      heartIt();
       return;
     }
     lastTap.current = now;
-    setTimeout(() => { if (lastTap.current && Date.now() - lastTap.current >= 280) onOpen(show); }, 290);
+    clearTimeout(tapTimer.current);
+    tapTimer.current = setTimeout(() => {
+      if (lastTap.current) { lastTap.current = 0; onOpen(show); }
+    }, 300);
   };
 
   return (
@@ -131,22 +152,64 @@ function FeedCard({
         aria-label={`Open details for ${show.name}`}
       />
 
-      {/* Right-hand action rail. Down at thumb height, 44pt each, never
-          stacked tightly over the face of the artwork. */}
-      <div className="absolute right-3 z-30 flex flex-col items-center gap-2"
-           style={{ bottom: 'calc(env(safe-area-inset-bottom) + 8.5rem)' }}>
+      {/* The heart burst. Purely decorative and never in the way of a tap. */}
+      {burst > 0 && (
+        <div key={burst}
+             className="pointer-events-none absolute inset-0 z-40 grid place-items-center">
+          <Heart className="animate-burst text-white drop-shadow-2xl" size={132} fill="currentColor" />
+        </div>
+      )}
+
+      {/*
+        The action rail.
+
+        Buttons rather than gestures carry the weight here. A swipe is a lovely
+        thing when it lands and a mystery when it does not, and the honest
+        report from using this on a real phone was that it did not. So every
+        action has a labelled control you can hit without knowing a trick, and
+        the swipe stays as a shortcut for when it works.
+
+        Order is thumb order, not importance order: the bottom of the rail is
+        where a thumb rests, so Not for me is there and it is the biggest thing
+        on the screen, because skipping is the action you take most.
+      */}
+      {/* The offset lives in index.css, not here: an inline style beats a media
+          query, so setting `bottom` on the element made the landscape rules
+          silently do nothing and the top of the rail ran off the screen. */}
+      <div className="feed-rail absolute right-2.5 z-30 flex items-center gap-3">
+        <RailButton onClick={() => onOpen(show)} label="Info">
+          <Info size={20} />
+        </RailButton>
         <RailButton
-          onClick={() => (saved ? onSave(show) : swipe.trigger('like'))}
+          onClick={() => onSave(show)}
           active={saved}
-          label={saved ? 'Saved to your list' : 'Save to your list'}
+          label={saved ? 'Saved' : 'Save'}
         >
-          {saved ? <BookmarkCheck size={21} /> : <Bookmark size={21} />}
+          {saved ? <BookmarkCheck size={20} /> : <Bookmark size={20} />}
         </RailButton>
-        <RailButton onClick={() => onOpen(show)} label="Details">
-          <Info size={21} />
+        <RailButton
+          onClick={() => onWatched?.(show)}
+          active={watched}
+          label={watched ? 'Watched' : 'Seen it'}
+          tone="mint"
+        >
+          <Check size={20} />
         </RailButton>
-        <RailButton onClick={() => swipe.trigger('hide')} label="Not for me" danger>
-          <EyeOff size={21} />
+        <RailButton
+          onClick={() => onLoved?.(show)}
+          active={loved}
+          label={loved ? 'Loved' : 'Love it'}
+          tone="rose"
+        >
+          <Heart size={20} fill={loved ? 'currentColor' : 'none'} />
+        </RailButton>
+        <RailButton
+          onClick={() => swipe.trigger('hide')}
+          label="Not for me"
+          danger
+          big
+        >
+          <X size={28} />
         </RailButton>
       </div>
 
@@ -154,7 +217,11 @@ function FeedCard({
           the action rail's lower buttons. It must not eat their taps: nothing
           in here is interactive, so it stays transparent to the pointer. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-safe pb-safe">
-        <div className="mb-[4.75rem] mr-16 animate-rise">
+        {/* mr-20 clears the rail, whose biggest button is 60px wide at right-2.5.
+            At mr-16 the "Not for me" circle sat on top of the summary text.
+            feed-caption drops that margin in landscape, where the rail moves
+            out from beside the text and sits along the bottom instead. */}
+        <div className="feed-caption mb-[4.75rem] mr-20 animate-rise">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             <StatusBadge show={show} tmdbExtra={enriched?.extra} ending={enriched?.ending} />
             {time && <HoursChip time={time} />}
@@ -231,7 +298,7 @@ function FeedCard({
         <p className="pointer-events-none absolute inset-x-0 z-20 text-center text-[11px]
                       text-white/45"
            style={{ bottom: 'calc(env(safe-area-inset-bottom) + 4.4rem)' }}>
-          swipe right to save · left to pass
+          double-tap to love · or use the buttons
         </p>
       )}
       </div>
@@ -239,18 +306,38 @@ function FeedCard({
   );
 }
 
-function RailButton({ children, onClick, label, active, danger }) {
+/**
+ * One rail control, with its name written under it.
+ *
+ * The label is not decoration. An unlabelled circle of glyphs is a puzzle, and
+ * the whole reason this rail exists is that the gesture version of these
+ * actions was not discoverable. Every one is at least 44pt; "Not for me" is
+ * 60pt because it is the one you reach for most and the one that should never
+ * take two attempts.
+ */
+function RailButton({ children, onClick, label, active, danger, big, tone }) {
+  const colour = active
+    ? tone === 'rose' ? 'border-rose-400/50 bg-rose-400/20 text-rose-300'
+    : tone === 'mint' ? 'border-mint/50 bg-mint/20 text-mint'
+                      : 'border-gold/50 bg-gold/20 text-gold'
+    : danger ? 'border-rose-400/30 bg-rose-500/15 text-rose-200'
+             : 'border-white/15 text-white';
   return (
     <button
       type="button"
       onClick={e => { e.stopPropagation(); onClick(); }}
       aria-label={label}
-      className={`tap rounded-full glass border transition active:scale-90
-        ${active ? 'border-mint/40 bg-mint/20 text-mint'
-                 : danger ? 'border-white/15 text-haze-200'
-                          : 'border-white/15 text-white'}`}
+      aria-pressed={active === undefined ? undefined : Boolean(active)}
+      className="flex flex-col items-center gap-0.5 active:scale-90 transition"
     >
-      {children}
+      <span className={`grid place-items-center rounded-full glass border ${colour}
+                        ${big ? 'h-[3.75rem] w-[3.75rem]' : 'h-11 w-11'}`}>
+        {children}
+      </span>
+      <span className={`text-shadow-soft text-[10px] font-medium leading-none
+                        ${danger ? 'text-rose-200' : active ? 'text-white' : 'text-haze-200'}`}>
+        {label}
+      </span>
     </button>
   );
 }

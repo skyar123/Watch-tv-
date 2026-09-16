@@ -39,6 +39,8 @@ function loadYouTubeAPI() {
 export default function TrailerLayer({ videoKey, active, muted, onToggleMute, onState }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
+  /** The browser refused to unmute, so the UI must not pretend otherwise. */
+  const [blocked, setBlocked] = useState(false);
   const [phase, setPhase] = useState('idle');   // idle | loading | playing | failed
 
   useEffect(() => {
@@ -70,6 +72,10 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           onReady: e => {
             if (cancelled) { e.target.destroy?.(); return; }
             playerRef.current = e.target;
+            // Always start muted. iOS will refuse inline autoplay otherwise,
+            // and a card that shows a still because it tried to start loud is
+            // worse than one that plays quietly. The mute effect below then
+            // tries to honour whatever the parent wants.
             e.target.mute();
             e.target.playVideo();
           },
@@ -97,11 +103,36 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
     };
   }, [videoKey, active, onState]);
 
-  // Mute is driven from the parent so only one card can ever be audible.
+  /**
+   * Mute is driven from the parent so only one card can ever be audible.
+   *
+   * WHY THIS CHECKS ITSELF. Unmuting is not a thing a page gets to decide. iOS
+   * only honours it inside a user gesture, and every card after the first
+   * builds its player programmatically as you scroll, so the unMute() call
+   * lands outside any gesture and is silently ignored. The previous version
+   * called unMute() and believed it: you turned the sound on, scrolled, and got
+   * silence from a speaker icon that said the sound was on. The app was wrong
+   * about its own state and there was no way to tell from looking at it.
+   *
+   * So the result is read back. If the player is still muted a moment later,
+   * the button says "tap for sound" rather than claiming to be unmuted, which
+   * is both true and tells you what to do about it.
+   */
   useEffect(() => {
     const p = playerRef.current;
     if (!p) return;
-    try { muted ? p.mute() : p.unMute(); } catch { /* player torn down mid-flight */ }
+    let timer = 0;
+    try {
+      if (muted) { p.mute(); setBlocked(false); }
+      else {
+        p.unMute();
+        p.setVolume?.(100);
+        timer = setTimeout(() => {
+          try { setBlocked(Boolean(playerRef.current?.isMuted?.())); } catch { /* gone */ }
+        }, 350);
+      }
+    } catch { /* player torn down mid-flight */ }
+    return () => { if (timer) clearTimeout(timer); };
   }, [muted, phase]);
 
   if (!videoKey) return null;
@@ -134,9 +165,14 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           className="tap absolute right-3 z-30 rounded-full glass border border-white/15
                      text-white/90 active:scale-95 transition"
           style={{ top: 'calc(env(safe-area-inset-top) + 3.75rem)' }}
-          aria-label={muted ? 'Unmute trailer' : 'Mute trailer'}
+          aria-label={muted ? 'Turn the sound on'
+                    : blocked ? 'Sound is blocked until you tap. Tap for sound.'
+                    : 'Mute the trailer'}
         >
-          {muted ? <VolumeX size={19} /> : <Volume2 size={19} />}
+          {muted || blocked ? <VolumeX size={19} /> : <Volume2 size={19} />}
+          {blocked && !muted && (
+            <span className="ml-1 text-[10px] font-medium">tap for sound</span>
+          )}
         </button>
       )}
     </>

@@ -63,6 +63,57 @@
   }
   .feed-scroll::-webkit-scrollbar { display: none; }
 
+  /* The double-tap heart: up fast, then away. Deliberately short, because it
+     is feedback and not a cutscene. */
+  @keyframes burst {
+    0%   { transform: scale(.3); opacity: 0; }
+    18%  { transform: scale(1.12); opacity: .95; }
+    45%  { transform: scale(1); opacity: .9; }
+    100% { transform: scale(1.35); opacity: 0; }
+  }
+  .animate-burst { animation: burst .75s cubic-bezier(.2,.7,.3,1) forwards; }
+
+  /*
+   * Landscape, which is a different shape and not just a wider portrait.
+   *
+   * The action rail is five controls stacked vertically, about 340px of them
+   * with their labels. That is fine down a 852px-tall phone and impossible
+   * across a 393px-tall one: in landscape the top and bottom of the rail ran
+   * straight off the screen and Info and Not for me were both unreachable.
+   *
+   * So when the viewport is short the rail turns into a row along the bottom,
+   * the caption gives up the right margin it no longer needs, and the summary
+   * gives up a line. Keyed on height rather than on `orientation`, because what
+   * actually breaks is vertical room: a small window on a laptop hits exactly
+   * the same wall.
+   */
+  /* The direction lives here too, not as a `flex-col` utility on the element.
+     Tailwind's utilities layer outranks this one, so a `flex-col` class would
+     win over the landscape rule below and the rail would stay stacked. */
+  .feed-rail {
+    flex-direction: column;
+    bottom: calc(env(safe-area-inset-bottom) + 8rem);
+  }
+
+  @media (max-height: 560px) {
+    .feed-rail {
+      flex-direction: row;
+      right: 0;
+      left: 0;
+      justify-content: center;
+      gap: 1.25rem;
+      /* Above the bottom nav, which is about 4rem tall plus the inset. */
+      bottom: calc(env(safe-area-inset-bottom) + 4.5rem);
+    }
+    .feed-caption {
+      margin-right: 0;
+      /* Clear of the rail AND the bottom nav underneath it. */
+      margin-bottom: 7.5rem;
+    }
+    /* Two lines of summary is a paragraph when the screen is 393px tall. */
+    .feed-caption .line-clamp-2 { display: none; }
+  }
+
   .feed-card {
     scroll-snap-align: start;
     /* Without snap-stop the flick momentum carries past three cards at once and
