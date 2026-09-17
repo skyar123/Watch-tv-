@@ -32,7 +32,7 @@
 /** @typedef {'resolved'|'cliffhanger'|'partial'} EndingLevel */
 export const ENDINGS = {
   39749: { name: '1899', level: 'cliffhanger', checked: '2026-09',
-    note: 'Cancelled after one season on a direct sequel hook — the final scene opens a new story that was never told.' },
+    note: 'Cancelled after one season on a direct sequel hook: the final scene opens a new story that was never told.' },
   17869: { name: 'GLOW', level: 'cliffhanger', checked: '2026-09',
     note: 'A fourth season was ordered and then cancelled mid-production, so the story stops before its planned ending.' },
 };

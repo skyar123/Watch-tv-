@@ -257,15 +257,15 @@ function phrase(matched, opposed, because) {
     if (opposed.length) {
       const names = opposed[0].from.slice(0, 2);
       return `Close to ${prettyFeature(opposed[0].feature)}, which you have passed on` +
-             (names.length ? ` — ${names.join(' and ')}` : '');
+             (names.length ? `, ${names.join(' and ')}` : '');
     }
     return null;
   }
   const top = matched.slice(0, 2).map(m => prettyFeature(m.feature));
   let s = top.join(' and ');
   const names = because.filter(b => b !== 'you set this yourself');
-  if (names.length) s += ` — like ${names.slice(0, 2).join(' and ')}`;
-  else if (because.length) s += ' — you asked for these';
+  if (names.length) s += `, like ${names.slice(0, 2).join(' and ')}`;
+  else if (because.length) s += ', you asked for these';
   if (opposed.length && opposed[0].weight < -0.4) {
     s += `, though you have passed on ${prettyFeature(opposed[0].feature)}`;
   }

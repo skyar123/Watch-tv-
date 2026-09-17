@@ -177,6 +177,24 @@ self.addEventListener('fetch', e => {
   // It is NOT content-hashed, so plain cache-first would pin the app to an old
   // catalogue for ever; network-first would re-download a megabyte on every
   // load. Serve from cache, and refresh in the background once a day.
+  /**
+   * The manifest is tiny and must never be stale: it is the thing that says
+   * which index is current. Network-first with a cache fallback, the same rule
+   * the API uses and for the same reason.
+   */
+  if (url.pathname === '/catalogue-manifest.json') {
+    e.respondWith(networkFirst(request));
+    return;
+  }
+
+  // A content-addressed index can be cached for ever: the name changes when
+  // the bytes do. The unhashed paths are kept for older clients and still get
+  // the day-long rule, which is what pinned a phone to a 32k catalogue.
+  if (/^\/catalogue(-core)?\.[0-9a-f]{10}\.json$/.test(url.pathname)) {
+    e.respondWith(cacheFirst(request));
+    return;
+  }
+
   if (/^\/catalogue(-core)?\.json$/.test(url.pathname)) {
     e.respondWith(catalogueCache(request));
     return;

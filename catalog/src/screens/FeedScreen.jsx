@@ -4,7 +4,7 @@ import FeedCard from '../components/FeedCard.jsx';
 import GridView from '../components/GridView.jsx';
 import { useStore, actions } from '../lib/store.js';
 import ProfileBar from '../components/ProfileBar.jsx';
-import { totalTime } from '../lib/derive.js';
+import { totalTime, isFinished } from '../lib/derive.js';
 import { availability } from '../lib/providers.js';
 import { fetchShow } from '../lib/tvmaze.js';
 import { recordSwipe } from '../lib/session.js';
@@ -124,11 +124,25 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     const base = state.collectionFilter && collected[state.collectionFilter]?.length
       ? collected[state.collectionFilter].map(e => e.show)
       : shows;
-    const kept = base.filter(s => !state.notForMe[s.key]);
+    /**
+     * Two ways a show leaves the feed, and they mean opposite things.
+     *
+     * `notForMe` is a no: it teaches the model to avoid this kind of thing.
+     * Finished is a yes that is done with: it teaches the model to find MORE
+     * like it (a finish is the second strongest signal there is, worth 3
+     * against 1.6 for a save) while never showing you this one again.
+     *
+     * Both are applied here rather than left to the ranker so the card goes
+     * the moment you tap, instead of at the next re-rank. Tapping "Seen it"
+     * and watching the show sit there is how you end up tapping it twice.
+     */
+    const kept = base.filter(s =>
+      !state.notForMe[s.key] && !isFinished(s, state.watched[s.key]));
     if (!state.serviceFilter) return kept;
     if (state.serviceFilter === MINE) return kept.filter(s => mineIds.has(bucketOf(s)));
     return kept.filter(s => bucketOf(s) === state.serviceFilter);
-  }, [shows, state.notForMe, state.serviceFilter, state.collectionFilter, collected, mineIds]);
+  }, [shows, state.notForMe, state.watched, state.serviceFilter, state.collectionFilter,
+      collected, mineIds]);
 
   // Counted over everything, so the chip does not shrink while you use it.
   const mineCount = useMemo(

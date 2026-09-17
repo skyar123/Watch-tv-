@@ -27,7 +27,7 @@ import { readFileSync, existsSync } from 'node:fs';
 const args = process.argv.slice(2);
 const flag = (n, d = null) => { const i = args.indexOf(n); return i === -1 ? d : (args[i + 1] ?? true); };
 const NEW_FIELDS = String(flag('--new-fields', 'f,a')).split(',').filter(Boolean);
-const REASON = flag('--added-because', 'recent');
+const REASON = flag('--added-because', 'artwork');
 const RECENT_MONTHS = Number(flag('--months', 24));
 const RECENT_WEIGHT = Number(flag('--weight', 40));
 
@@ -100,6 +100,14 @@ if (dropped.length) {
 /* ── 2. did every new show get in for the declared reason? ──────────────── */
 const cutoff = (() => { const d = new Date(); d.setMonth(d.getMonth() - RECENT_MONTHS); return d.toISOString().slice(0, 10); })();
 const satisfiesReason = s => {
+  /**
+   * The bake's rule is now artwork and nothing else, so that is what a new row
+   * has to satisfy. Leaving this on the old "recent" rule reported eleven shows
+   * as having got in by accident when what had actually happened was that
+   * TVmaze gave them a poster: the prover was checking a filter the bake had
+   * stopped using.
+   */
+  if (REASON === 'artwork') return Boolean(s.m);
   if (REASON !== 'recent') return true;
   // Either it would have passed the OLD rule anyway (TVmaze added a rating or
   // weight since the last bake, which is not this change's doing), or it is

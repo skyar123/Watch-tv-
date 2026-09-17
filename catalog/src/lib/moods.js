@@ -50,7 +50,7 @@ export const MOODS = [
         reason: t
           ? `Finished in ${t.episodes} episodes, rated ${show.rating.toFixed(1)}, ` +
             `so the whole thing exists and it lands.`
-          : `Finished${years ? ` (${years})` : ''} and rated ${show.rating.toFixed(1)} — ` +
+          : `Finished${years ? ` (${years})` : ''} and rated ${show.rating.toFixed(1)}, ` +
             `a complete story, not one that stops mid-sentence.`,
       };
     },
@@ -74,11 +74,11 @@ export const MOODS = [
         score: (t === 'checked' ? 14 : t === 'about' ? 10 : 6) + (show.rating || 0),
         reason: t === 'checked' ? rep.queer.why
               : t === 'about' ? `A show about ${rep.queer.subject || 'queer life'}.`
-              : `Has queer characters or storylines — a broad tag, not a promise.`,
+              : `Has queer characters or storylines: a broad tag, not a promise.`,
         tier: t,
       };
     },
-    emptyNote: 'Nothing here yet — the representation index may not have loaded.',
+    emptyNote: 'Nothing here yet: the representation index may not have loaded.',
     /** Which tag this mood widens, so the UI can offer the toggle. */
     widens: 'queer',
   },
@@ -93,11 +93,11 @@ export const MOODS = [
         score: (t === 'checked' ? 14 : t === 'about' ? 10 : 6) + (show.rating || 0),
         reason: t === 'checked' ? rep.disability.why
               : t === 'about' ? `A show about ${rep.disability.subject || 'disability'}.`
-              : `Has disabled characters or storylines — a broad tag, not a promise.`,
+              : `Has disabled characters or storylines: a broad tag, not a promise.`,
         tier: t,
       };
     },
-    emptyNote: 'Nothing here yet — the representation index may not have loaded.',
+    emptyNote: 'Nothing here yet: the representation index may not have loaded.',
     widens: 'disability',
   },
   {
@@ -126,7 +126,7 @@ export const MOODS = [
       // The catalogue index carries a poster but no backdrop, so accept either.
       if (!show.backdrop && !show.poster) return null;
       const why = show.type === 'Documentary' || has(show, 'Nature', 'Travel')
-        ? `A ${(show.type === 'Documentary' ? 'documentary' : (show.genres || [])[0] || 'travel').toLowerCase()} series — made to be looked at.`
+        ? `A ${(show.type === 'Documentary' ? 'documentary' : (show.genres || [])[0] || 'travel').toLowerCase()} series, made to be looked at.`
         : `${(show.genres || []).filter(g => ['Science-Fiction', 'Fantasy', 'History'].includes(g)).join(' and ')}, so it is built rather than filmed.`;
       return { score: (show.rating || 6) + 0.5, reason: why };
     },
@@ -158,7 +158,7 @@ export const MOODS = [
         score: (show.rating || 6) + (started ? 3 : 0),
         reason: started
           ? `${rt} minutes, and you are already at season ${next.season} episode ${next.number}.`
-          : `${rt}-minute episodes — one fits in the time you have.`,
+          : `${rt}-minute episodes, and one fits in the time you have.`,
       };
     },
   },

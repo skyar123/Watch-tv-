@@ -106,7 +106,7 @@ export default function MineScreen({ pool, onOpen, changes, taste, onSettings, o
             </span>
             <span className="block text-[12px] leading-snug text-haze-300">
               {taste?.sampleSize
-                ? `${taste.sampleSize} signal${taste.sampleSize > 1 ? 's' : ''} so far — a few more and it stops guessing.`
+                ? `${taste.sampleSize} signal${taste.sampleSize > 1 ? 's' : ''} so far, a few more and it stops guessing.`
                 : 'It knows nothing about you yet, so the feed is just what is popular.'}
               {' '}You can fill in the other profile too.
             </span>
@@ -126,7 +126,7 @@ export default function MineScreen({ pool, onOpen, changes, taste, onSettings, o
               <p className="text-[13.5px] font-medium">{c.name}</p>
               <p className="text-[12px] text-haze-200">
                 Left {c.lost.join(', ')}
-                {c.nowOn.length ? ` — still on ${c.nowOn.join(', ')}` : ' — not on any subscription now'}.
+                {c.nowOn.length ? `, still on ${c.nowOn.join(', ')}` : ', not on any subscription now'}.
               </p>
               <p className="text-[10px] text-haze-400">Noticed {ago(Date.now() - c.at)}</p>
             </div>

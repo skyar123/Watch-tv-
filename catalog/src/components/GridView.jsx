@@ -186,9 +186,20 @@ function Tile({ show, saved, eager, reason, onOpen, onSave, onHide }) {
             {/* In a collection the tile says WHY it is there. A row of shows
                 with no stated reason is a streaming service's "Trending Now",
                 which is a claim nobody can check. */}
-            <p className={`mt-0.5 text-[10.5px] ${reason ? 'line-clamp-2 text-mint/90' : 'truncate text-haze-400'}`}>
-              {reason || [year, show.network].filter(Boolean).join(' · ')}
+            {/* Why this show, in this order. In a collection that is the
+                collection's reason; otherwise it is the ranker's own sentence,
+                which the full-screen card has always shown and the grid did
+                not, so browsing the grid felt like a catalogue rather than a
+                set of recommendations. */}
+            <p className={`mt-0.5 text-[10.5px] ${reason || show._why
+                ? 'line-clamp-2 text-mint/90' : 'truncate text-haze-400'}`}>
+              {reason || show._why || [year, show.network].filter(Boolean).join(' · ')}
             </p>
+            {(reason || show._why) && (
+              <p className="truncate text-[10px] text-haze-500">
+                {[year, show.network].filter(Boolean).join(' · ')}
+              </p>
+            )}
           </div>
           {badge && (
             <span className={`absolute left-1.5 top-1.5 rounded-full border glass px-1.5
@@ -301,7 +312,7 @@ function ServiceRow({ services, active, onPick, subscribed, onToggleService, min
                     onClick={() => onPick?.(active === MINE ? null : MINE)}
                     label="Show everything across the services you subscribe to">
                 Your services
-                <span className={active === MINE ? 'text-white/70' : 'text-haze-500'}>
+                <span className={active === MINE ? 'text-ink-950/60' : 'text-haze-500'}>
                   {mineCount.toLocaleString()}
                 </span>
               </Chip>
@@ -310,7 +321,7 @@ function ServiceRow({ services, active, onPick, subscribed, onToggleService, min
               <Chip key={s.id} active={active === s.id} colour={s.colour} yours={s.yours}
                     onClick={() => onPick?.(active === s.id ? null : s.id)}>
                 {s.name}
-                <span className={active === s.id ? 'text-white/70' : 'text-haze-500'}>
+                <span className={active === s.id ? 'text-ink-950/60' : 'text-haze-500'}>
                   {s.count.toLocaleString()}
                 </span>
               </Chip>
@@ -329,6 +340,20 @@ function ServiceRow({ services, active, onPick, subscribed, onToggleService, min
   );
 }
 
+/**
+ * A filter chip, where ON and OFF are obviously different.
+ *
+ * They were not. An unselected chip was a 3%-white pill with a 10%-white border
+ * and a selected one was 12% and 30%: technically distinct and, on a phone, the
+ * same thing. Three collection chips sitting in a row all looked switched on,
+ * which is worse than a cosmetic problem, because a filter you cannot read the
+ * state of makes you doubt every show on the screen. The honest question
+ * "are these filtering already?" should never have been askable.
+ *
+ * So ON is a solid white fill with dark text, which nothing else on the screen
+ * looks like, and OFF is a plain outline. A tick goes on the active one as
+ * well, because colour alone is not a state anyone should have to interpret.
+ */
 function Chip({ children, active, colour, yours, onClick, label }) {
   return (
     <button
@@ -336,14 +361,13 @@ function Chip({ children, active, colour, yours, onClick, label }) {
       onClick={onClick}
       aria-pressed={active}
       aria-label={label}
-      // A service you pay for gets a visible edge as well as its place at the
-      // front of the row, so the ordering is explained rather than just felt.
-      className={`tap shrink-0 gap-1.5 whitespace-nowrap rounded-full border px-3
+      className={`tap shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3
                   text-[12.5px] font-medium transition active:scale-95
-        ${active ? 'border-white/30 bg-white/12 text-white'
-                 : yours ? 'border-mint/35 bg-mint/[.07] text-haze-200'
-                         : 'border-white/10 bg-white/[.03] text-haze-300'}`}
+        ${active ? 'border-white bg-white text-ink-950 shadow-lg shadow-white/10'
+                 : yours ? 'border-mint/40 bg-transparent text-mint'
+                         : 'border-white/15 bg-transparent text-haze-300'}`}
     >
+      {active && <Check size={12} strokeWidth={3} />}
       {colour && (
         <span className="h-2 w-2 shrink-0 rounded-full"
               style={{ background: colour, opacity: active ? 1 : 0.75 }} />
@@ -380,7 +404,7 @@ function CollectionRow({ counts, active, onPick }) {
               <span aria-hidden="true">{c.emoji}</span>
               {c.name}
               {n > 0 && (
-                <span className={active === c.id ? 'text-white/70' : 'text-haze-500'}>
+                <span className={active === c.id ? 'text-ink-950/60' : 'text-haze-500'}>
                   {n.toLocaleString()}
                 </span>
               )}
@@ -388,9 +412,14 @@ function CollectionRow({ counts, active, onPick }) {
           );
         })}
       </div>
-      {current && (
-        <p className="pb-1 text-[11px] leading-snug text-haze-400">{current.blurb}</p>
-      )}
+      {/* Say what is happening either way. "Showing everything" is a fact worth
+          stating: the alternative is leaving you to infer it from the absence
+          of a highlight, which is exactly what went wrong. */}
+      <p className="pb-1 text-[11px] leading-snug text-haze-400">
+        {current
+          ? current.blurb
+          : 'No collection selected. The grid is showing the whole catalogue, ranked for you.'}
+      </p>
     </div>
   );
 }

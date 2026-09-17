@@ -9,6 +9,32 @@
 /** Specials pad the count and distort ratings. Regular episodes only, by default. */
 export const regular = eps => (eps || []).filter(e => e.type === 'regular');
 
+/**
+ * Has this person finished this show?
+ *
+ * There are two ways the app learns that, and only one of them used to count.
+ * Ticking episodes off builds a map of episode ids. Tapping "Seen it" writes a
+ * single `__all` sentinel, because demanding sixty-two taps to record one fact
+ * would make the fastest thing to tell the app the slowest thing to do.
+ *
+ * rank.js only understood the first. It asked `done / total >= 0.9`, and a feed
+ * card has no episode list, so `total` was 0 and it fell through to the
+ * `done > 4` branch: one sentinel is not more than four, so a show you had just
+ * told it you finished came back as IN PROGRESS. Measured on a real row, that
+ * took the score from 6.18 to 8.18 and captioned it "you are 1 episodes in".
+ * Marking something watched made it MORE likely to be shown to you.
+ *
+ * So the sentinel is authoritative wherever it appears. Nothing beats being
+ * told outright.
+ */
+export function isFinished(show, watchedEps) {
+  if (!watchedEps) return false;
+  if (watchedEps.__all) return true;               // you said so
+  const total = regular(show?.episodes).length;
+  if (!total) return false;                        // no episode list to judge by
+  return Object.keys(watchedEps).length / total >= 0.9;
+}
+
 /** Episodes that have actually aired by now. */
 export const aired = (eps, now = Date.now()) =>
   (eps || []).filter(e => e.airsAt != null && e.airsAt <= now);
@@ -145,7 +171,7 @@ export function shapeOfShow(show) {
     if (lastS.avg >= best.avg - 0.1 && stats.seasons.length >= 3) {
       notes.push({
         kind: 'stays-good',
-        text: `Holds up — the last season is its best stretch.`,
+        text: `Holds up: the last season is its best stretch.`,
         detail: `Season ${lastS.season} averages ${lastS.avg.toFixed(1)} against ` +
                 `a show average of ${(stats.seasons.reduce((a, s) => a + s.avg, 0) / stats.seasons.length).toFixed(1)}.`,
         confidence: 'clear',

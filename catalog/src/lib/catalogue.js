@@ -66,12 +66,38 @@ async function loadTier(url) {
  *
  * @param {(shows, meta) => void} onTier called with core, then with everything
  */
+/**
+ * Where the index actually lives right now.
+ *
+ * A 150-byte manifest, fetched fresh, naming two content-addressed files. The
+ * files can then be cached hard and for ever, because a new bake is a new name
+ * rather than new bytes under an old one.
+ *
+ * Without this the catalogue was a fixed URL the service worker held for a day,
+ * so a phone that had been opened before a re-bake kept serving the old index:
+ * 32,138 shows when the server had 81,249, with nothing in the app to say so.
+ * Falls back to the unhashed paths, so an old deploy or a missing manifest
+ * still loads something rather than nothing.
+ */
+async function resolveTiers() {
+  try {
+    const res = await fetch('/catalogue-manifest.json', { cache: 'no-cache',
+                                                          signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      const m = await res.json();
+      if (m?.core && m?.rest) return { core: m.core, rest: m.rest, bakedAt: m.bakedAt };
+    }
+  } catch { /* fall through to the fixed paths */ }
+  return { core: '/catalogue-core.json', rest: '/catalogue.json', bakedAt: null };
+}
+
 export async function loadCatalogue(onTier) {
-  const core = await loadTier('/catalogue-core.json');
+  const where = await resolveTiers();
+  const core = await loadTier(where.core);
   onTier(core.shows, { ...core.meta, loaded: 'core' });
 
   try {
-    const rest = await loadTier('/catalogue.json');
+    const rest = await loadTier(where.rest);
     const all = core.shows.concat(rest.shows);
     onTier(all, { ...rest.meta, loaded: 'all' });
     return { shows: all, meta: rest.meta };

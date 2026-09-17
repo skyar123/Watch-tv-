@@ -24,7 +24,7 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
     const code = actions.ensureHousehold();
     const r = await syncNow();
     setSyncMsg(r.ok
-      ? `Synced${r.adopted ? `, pulled ${r.adopted} update${r.adopted > 1 ? 's' : ''}` : ' — already up to date'}.`
+      ? `Synced${r.adopted ? `, pulled ${r.adopted} update${r.adopted > 1 ? 's' : ''}` : ', already up to date'}.`
       : r.reason === 'blobs_unavailable'
         ? 'Sync is unavailable on this deploy. Each phone still works on its own.'
         : `Could not sync (${r.reason}).`);

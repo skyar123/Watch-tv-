@@ -140,7 +140,7 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
             <ProviderRow availability={avail} />
             {avail.known && avail.paid.length > 0 && !avail.onMine.length && (
               <p className="mt-1.5 text-[11px] text-haze-400">
-                Buy or rent only on {avail.paid.slice(0, 3).map(p => p.name).join(', ')} — not
+                Buy or rent only on {avail.paid.slice(0, 3).map(p => p.name).join(', ')}, not
                 included in a subscription.
               </p>
             )}

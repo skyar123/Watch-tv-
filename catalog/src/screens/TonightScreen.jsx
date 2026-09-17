@@ -142,7 +142,7 @@ export default function TonightScreen({ pool, ranked, taste, onOpen, household }
                     ? 'queer characters' : 'disabled characters'}
                   <span className="block text-[11px] text-haze-400">
                     {wide
-                      ? 'Showing the broad tag too — it covers a central storyline and one ' +
+                      ? 'Showing the broad tag too, and it covers a central storyline and one ' +
                         'recurring character equally.'
                       : 'Currently showing only shows that are ABOUT this. Widening adds many ' +
                         'more, of much more mixed relevance.'}

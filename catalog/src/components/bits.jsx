@@ -62,7 +62,7 @@ export function ProviderRow({ availability, compact = false, max = 4 }) {
       <span key={`${m.name}-${own}`}
         className={`chip border ${own ? 'text-white' : 'text-haze-400 border-white/10 bg-white/5'}`}
         style={own ? { background: `${m.colour}22`, borderColor: `${m.colour}66` } : undefined}
-        title={own ? `You subscribe to ${m.name}` : `${m.name} — not one of your services`}>
+        title={own ? `You subscribe to ${m.name}` : `${m.name}, not one of your services`}>
         {p.logo
           ? <img src={p.logo} alt="" className="h-3.5 w-3.5 rounded-[3px] no-drag" loading="lazy" />
           : <Tv size={11} />}

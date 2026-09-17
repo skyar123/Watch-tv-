@@ -119,7 +119,7 @@ export default function SearchScreen({ onOpen, catalogue = [] }) {
         <p className="mt-4 text-[10px] leading-snug text-haze-400">
           {source === 'local'
             ? `Instant, from the ${catalogue.length.toLocaleString()} shows held on this phone.`
-            : 'From TVmaze — this one was outside the offline catalogue.'}
+            : 'From TVmaze: this one was outside the offline catalogue.'}
           {' '}Total hours and ratings load when you open a show.
         </p>
       )}

@@ -271,7 +271,7 @@ function FeedCard({
               <span>
                 {show._why}
                 {show._confidence === 'guessing' && (
-                  <span className="ml-1 text-haze-400">(early guess — still learning you)</span>
+                  <span className="ml-1 text-haze-400">(early guess, still learning you)</span>
                 )}
               </span>
             </p>
@@ -284,11 +284,11 @@ function FeedCard({
                   ? 'Finding a trailer…'
                   : ({
                       no_trailer_found: 'No trailer found for this one',
-                      youtube_rate_limited: 'Trailer lookups are rate limited right now — pull to refresh shortly',
+                      youtube_rate_limited: 'Trailer lookups are rate limited right now, pull to refresh shortly',
                       trailer_unreachable: 'Could not reach the trailer service',
-                      tmdb_key_missing: 'No trailer — TMDB key not set on this deploy',
+                      tmdb_key_missing: 'No trailer: TMDB key not set on this deploy',
                       no_youtube_video: 'No trailer on TMDB for this one',
-                      no_tmdb_match: 'No trailer — could not match this show',
+                      no_tmdb_match: 'No trailer: could not match this show',
                       // An unmapped reason must still read as finished, not as
                       // work in progress.
                     }[enriched.trailerReason] ?? `No trailer (${enriched.trailerReason || 'unknown reason'})`)}

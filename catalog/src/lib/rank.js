@@ -31,7 +31,7 @@
  */
 import { scoreShow as tasteScore } from './taste.js';
 import { kinshipReason } from './kinship.js';
-import { totalTime, regular, cliffhangerRisk, shapeOfShow } from './derive.js';
+import { totalTime, regular, cliffhangerRisk, shapeOfShow, isFinished } from './derive.js';
 import { getEnding } from '../data/curated.js';
 import { sessionPenalty } from './session.js';
 import { ratingOf, saySample, PRIOR } from './votes.js';
@@ -64,7 +64,7 @@ export function estimateHours(show, now = Date.now()) {
   return {
     hours: (episodes * rt) / 60,
     basis: 'rough',
-    note: `roughly ${episodes} episodes over ${years} year${years > 1 ? 's' : ''} at ${rt} min — ` +
+    note: `roughly ${episodes} episodes over ${years} year${years > 1 ? 's' : ''} at ${rt} min, ` +
           `an estimate, not a count`,
   };
 }
@@ -156,14 +156,12 @@ export function scoreCandidate(show, ctx) {
   //    them. A recommender that recommends what you have watched is a mirror.
   const watchedEps = ctx.watched?.[show.key];
   if (watchedEps) {
-    const done = Object.keys(watchedEps).length;
-    const total = regular(show.episodes).length;
-    const finished = total ? done / total >= 0.9 : done > 4;
-    if (finished) {
+    if (isFinished(show, watchedEps)) {
       return { total: -Infinity, terms: [], reason: null, warnings: [], confidence: 'n/a',
                excluded: 'already finished' };
     }
-    terms.push(term('in progress', 2, `you are ${done} episodes in`));
+    const done = Object.keys(watchedEps).length;
+    terms.push(term('in progress', 2, `you are ${done} episode${done === 1 ? '' : 's'} in`));
   }
 
   // 1. Taste — learned from saves, finishes and hides.
@@ -263,7 +261,7 @@ export function scoreCandidate(show, ctx) {
   if (ending && (ending.level === 'cliffhanger' || ending.level === 'elevated')) {
     const checked = ending.confidence === 'checked';
     terms.push(term('unresolved ending', checked ? -3.5 : -1.5,
-      checked ? 'it ends unresolved — hand-checked' : 'the ending may not land'));
+      checked ? 'it ends unresolved, hand-checked' : 'the ending may not land'));
     warnings.push(ending.why);
   }
 
@@ -273,7 +271,7 @@ export function scoreCandidate(show, ctx) {
   const mood = sessionPenalty(featuresOf(show));
   if (mood) {
     terms.push(term('not tonight', mood.penalty,
-      `${prettyFeature(mood.feature)} — ${mood.why}`));
+      `${prettyFeature(mood.feature)}: ${mood.why}`));
   }
 
   // 7. Fatigue — you have scrolled past this recently.
@@ -341,7 +339,7 @@ export function scoreCandidate(show, ctx) {
   const priorWeight = 6 / (1 + evidence / 3);
   terms.push(term('popular', ((show.weight ?? 0) / 100) * priorWeight,
     evidence === 0 && (show.weight ?? 0) >= 90
-      ? 'one of the most watched shows on TVmaze — shown while it learns you'
+      ? 'one of the most watched shows on TVmaze, shown while it learns you'
       : null));
 
   const kept = terms.filter(Boolean);
@@ -485,9 +483,9 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
       terms: [
         ...per.flatMap(x => x.s.terms.map(t => ({ ...t, person: x.person.name }))),
         ...(agree.length ? [{ name: 'you both like', value: +(agree.length * 1.8).toFixed(2),
-          why: `${agree.slice(0, 2).map(prettyFeature).join(' and ')} — you both do` }] : []),
+          why: `${agree.slice(0, 2).map(prettyFeature).join(' and ')}, you both do` }] : []),
         ...(clash.length ? [{ name: 'you disagree', value: -(clash.length * 1.5).toFixed(2),
-          why: `${clash.slice(0, 2).map(prettyFeature).join(' and ')} — one of you likes this, the other does not` }] : []),
+          why: `${clash.slice(0, 2).map(prettyFeature).join(' and ')}, which one of you likes and the other does not` }] : []),
       ],
       // Weighted to whoever wants it least, and penalised when you are far
       // apart, because "one of us will be bored" is the real failure mode.

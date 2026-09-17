@@ -101,18 +101,30 @@ check('no detail sheet opened behind it',
       await page.locator('[role="dialog"], .sheet').count() === 0);
 
 console.log('"Seen it" and "Love it" record the strong signals');
+/**
+ * "Seen it" has to do two things that pull in opposite directions: never show
+ * me this again, and do not count it against me. So the card LEAVES the feed
+ * the moment you tap, which is why there is no "Watched" button to tap a second
+ * time: the show it belonged to is gone. That is the point.
+ */
+const toRetire = await topCard();
 await page.locator('.feed-card button[aria-label="Seen it"]').first().click();
-await page.waitForTimeout(500);
+await page.waitForTimeout(900);
 check('Seen it marks the show watched', Object.keys((await profile()).watched || {}).length === 1);
-await page.locator('.feed-card button[aria-label="Watched"]').first().click();
-await page.waitForTimeout(500);
-check('and tapping again takes it back', Object.keys((await profile()).watched || {}).length === 0);
+check('and the show leaves the feed straight away', (await topCard()) !== toRetire,
+      `${toRetire} -> ${await topCard()}`);
+check('without being recorded as a dislike',
+      Object.keys((await profile()).notForMe || {}).length === 0);
 
+const toLove = await topCard();
 await page.locator('.feed-card button[aria-label="Love it"]').first().click();
-await page.waitForTimeout(600);
+await page.waitForTimeout(900);
 const p2 = await profile();
 check('Love it records loved AND watched',
-      Object.values(p2.saved || {}).some(s => s.loved) && Object.keys(p2.watched || {}).length === 1);
+      Object.values(p2.saved || {}).some(s => s.loved) && Object.keys(p2.watched || {}).length === 2);
+check('and it leaves the feed too', (await topCard()) !== toLove);
+check('still nothing counted against you',
+      Object.keys(p2.notForMe || {}).length === 0);
 
 console.log('the big button skips immediately');
 const toSkip = await topCard();

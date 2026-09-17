@@ -17,8 +17,10 @@
  *   node scripts/bake-catalogue.mjs --dry        # measure, write nothing
  *   node scripts/bake-catalogue.mjs --pages 20   # quick partial for testing
  */
-import { writeFileSync, mkdirSync, existsSync, readFileSync, renameSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync, renameSync, readdirSync, unlinkSync }
+  from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 
 const args = process.argv.slice(2);
 const flag = (n, d = null) => { const i = args.indexOf(n); return i === -1 ? d : (args[i + 1] ?? true); };
@@ -287,8 +289,50 @@ for (const [path, body] of [[OUT_CORE, coreJson], [OUT, json]]) {
   renameSync(path + '.tmp', path);   // atomic; a half-written index is worse than an old one
   console.log(`  wrote ${path}`);
 }
+
+/**
+ * ALSO write the index under a content-addressed name, and a tiny manifest
+ * naming it. This is what the app actually fetches.
+ *
+ * The bug this fixes, reported as "the app said 32k but I thought there were
+ * more": the catalogue lived at a fixed URL and the service worker cached it
+ * for a day. Re-baking from 32,138 shows to 81,249 changed the bytes and not
+ * the URL, so a phone that had already been opened kept serving the old file
+ * and there was no way to tell from inside the app. That is precisely the
+ * stale-cache failure this project was told about on day one, arriving through
+ * the one door the rule did not cover: the API rule is network-first, but the
+ * catalogue was deliberately cache-first because it is a megabyte.
+ *
+ * Both can be true if the URL changes when the content does. The manifest is
+ * 150 bytes and network-first; the hashed files never change under a name, so
+ * they can be cached hard and for ever. It is the same trick Vite already plays
+ * on the JS bundle, applied to the one big file that was not getting it.
+ */
+const hash = body => createHash('sha256').update(body).digest('hex').slice(0, 10);
+const coreHash = hash(coreJson), restHash = hash(json);
+const coreName = `catalogue-core.${coreHash}.json`;
+const restName = `catalogue.${restHash}.json`;
+writeFileSync(`public/${coreName}`, coreJson);
+writeFileSync(`public/${restName}`, json);
+
+const manifest = {
+  version: 1, bakedAt, total: kept.length,
+  core: `/${coreName}`, rest: `/${restName}`,
+  coreCount: core.count, restCount: rest.count,
+};
+writeFileSync('public/catalogue-manifest.json', JSON.stringify(manifest));
+console.log(`  wrote public/catalogue-manifest.json -> ${coreName}, ${restName}`);
+
+// Old hashed copies are dead weight in the deploy; the manifest names exactly
+// one of each and nothing else can be reached.
+let swept = 0;
+for (const f of readdirSync('public')) {
+  if (!/^catalogue(-core)?\.[0-9a-f]{10}\.json$/.test(f)) continue;
+  if (f === coreName || f === restName) continue;
+  unlinkSync(`public/${f}`); swept++;
+}
+if (swept) console.log(`  swept ${swept} superseded hashed index file(s)`);
 if (existsSync(OUT + '.prev')) {
   console.log(`\n  previous indexes kept as *.prev. Prove only the intended fields moved:`);
-  console.log(`    node scripts/prove-diff.mjs ${OUT_CORE}.prev ${OUT_CORE} --expect bakedAt,count,total,seen,dropped,shows`);
-  console.log(`    node scripts/prove-diff.mjs ${OUT}.prev ${OUT} --expect bakedAt,count,total,seen,dropped,shows`);
+  console.log(`    node scripts/prove-catalogue.mjs --added-because artwork --new-fields f,a`);
 }

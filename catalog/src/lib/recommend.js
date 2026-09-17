@@ -117,7 +117,7 @@ export async function recommend({ shows, state, pool, limit = 12 }) {
       const verb = done.some(d => d.show.key === best.src.key) ? 'finished' : 'saved';
       results.push({
         name: cand.name, poster: cand.poster, backdrop: cand.backdrop, show: cand,
-        because: `Because you ${verb} ${best.src.name} — ${best.ov.phrase}.`,
+        because: `Because you ${verb} ${best.src.name}: ${best.ov.phrase}.`,
         from: [best.src.name],
         confidence: best.ov.confidence,
         engine: 'genre and network overlap',

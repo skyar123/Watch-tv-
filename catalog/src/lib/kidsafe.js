@@ -40,13 +40,13 @@ export function kidVerdict(show) {
 
     if (blockers.length) {
       return { verdict: 'no', confidence: 'checked',
-        headline: `Not for a child — ${describe(blockers)}.`,
+        headline: `Not for a child: ${describe(blockers)}.`,
         why: c.note, certificate: c.certificate, checked: c.checked,
         contains: has.map(([k, v]) => ({ what: LABEL[k], level: v })) };
     }
     if (heavy.length) {
       return { verdict: 'older', confidence: 'checked',
-        headline: `Older kids — ${describe(heavy)}.`,
+        headline: `Older kids: ${describe(heavy)}.`,
         why: c.note, certificate: c.certificate, checked: c.checked,
         contains: has.map(([k, v]) => ({ what: LABEL[k], level: v })) };
     }
@@ -63,7 +63,7 @@ export function kidVerdict(show) {
   const hard = (show.genres || []).filter(g => HARD_GENRES.includes(g));
   if (hard.length) {
     return { verdict: 'caution', confidence: 'genre-only',
-      headline: `No content check — filed under ${hard.join(', ')}.`,
+      headline: `No content check, filed under ${hard.join(', ')}.`,
       why: 'This is a genre label, not a look at what is actually on screen. ' +
            'It could be bloodless or it could be brutal; nothing here knows which.',
       certificate: null, contains: null };
