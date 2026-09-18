@@ -8,7 +8,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { hydrate } from '../src/lib/catalogue.js';
-import { buildTaste, buildIdf, idfOf } from '../src/lib/taste.js';
+import { buildTaste, buildBaseline, idfOf } from '../src/lib/taste.js';
 import { buildKinship } from '../src/lib/kinship.js';
 import { rankCatalogue, rankTogetherCatalogue, appetiteOf, estimateHours } from '../src/lib/rank.js';
 import { toShow } from '../src/lib/tvmaze.js';
@@ -16,7 +16,7 @@ import { toShow } from '../src/lib/tvmaze.js';
 const load = p => JSON.parse(readFileSync(p, 'utf8')).shows.map(hydrate);
 const catalogue = [...load('public/catalogue-core.json'), ...load('public/catalogue.json')];
 console.log(`catalogue: ${catalogue.length} shows`);
-buildIdf(catalogue);
+buildBaseline(catalogue);
 console.log('how informative is a shared feature? (higher = rarer = more telling)');
 for (const f of ['genre:Drama','genre:Comedy','genre:Romance','genre:Science-Fiction',
                  'lang:English','network:HBO','rep:queer','length:half hour'])

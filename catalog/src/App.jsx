@@ -15,7 +15,7 @@ import { loadCatalogue, loadDelta, applyDelta } from './lib/catalogue.js';
 import { loadVotes } from './lib/votes.js';
 import { loadCast } from './lib/cast.js';
 import { adoptFromUrl } from './lib/household.js';
-import { buildIdf } from './lib/taste.js';
+import { buildBaseline } from './lib/taste.js';
 import { buildKinship } from './lib/kinship.js';
 import { loadRepresentation } from './lib/representation.js';
 import { rankCatalogue, rankTogetherCatalogue, appetiteOf, describeCommonGround } from './lib/rank.js';
@@ -80,7 +80,7 @@ export default function App() {
       });
 
       const { shows: baked } = await loadCatalogue((shows, meta) => {
-        buildIdf(shows);          // feature rarity, recomputed as the pool grows
+        buildBaseline(shows);       // what television looks like, recomputed as the pool grows
         setPool(shows);
         setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast }));
         setLoading(false);
@@ -99,7 +99,7 @@ export default function App() {
       if (delta?.shows?.length) {
         const { shows: fresh, updated, added } = applyDelta(baked, delta);
         if (updated || added) {
-          buildIdf(fresh);
+          buildBaseline(fresh);
           setPool(fresh);
           setPoolMeta(m => ({ ...m, delta: { updated, added, at: delta.updatedAt } }));
         }

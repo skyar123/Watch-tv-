@@ -54,21 +54,50 @@ it keeps its own list, but reads both of you for filtering — services are the
 union, because you watch on one screen and either subscription works, and
 anything either of you has hidden stays hidden.
 
-The feed is ordered by a taste model learned from what each person does:
-finished +3, saved +2, started +1, hidden −3, over the features the data
-actually has (genre, runtime band, era, network, status, and the hand-checked
-representation tags). It never shows a score. Every weight traces back to the
-shows that produced it:
+The feed is ordered by a taste model learned from what each person does,
+over the features the data actually has: genre, runtime band, era, network,
+status, language, and the hand-checked representation tags.
 
-> *drama and science-fiction — like Dark and Severance*
+Each feature is scored by how much more often you pick it than television
+offers it, against how often you reject it:
+
+```
+log( P(feature | you kept it) / P(feature | you rejected it) )
+```
+
+Both sides are smoothed toward the catalogue's own base rate rather than
+toward a flat constant, which is what makes it work on a profile that has
+likes and no hides yet. With nothing rejected, the denominator is simply how
+common the feature is across 81,249 shows, so the score reads "you pick this
+twenty times more often than television offers it". As hides arrive they wash
+the prior out and it becomes a straight contrastive ratio. Nothing branches
+between the two, and a feature that turns up equally on both sides scores
+zero and says so.
+
+Picking one AMC show out of six is therefore a louder signal than picking four
+dramas out of six, because AMC is 0.07% of the catalogue and drama is 31% of
+it. A single sighting is still capped: one obscure network is a hint, not a
+personality.
+
+It never shows a score. Every weight traces back to the shows that produced it:
+
+> *queer stories and sports, like Heartstopper and Ted Lasso*
 >
-> *Skylar likes drama, and Anja likes queer stories.*
+> *You both like on HBO and comedy.*
 
 Below a handful of signals it labels itself as guessing.
 
+**Together** ranks for two people at once against the worst of the two scores,
+not the sum, because a show one of you actively dislikes makes for a bad
+evening. A shared taste has to be for something more specific than a third of
+television and has to have come up at least twice for each of you, so "you
+both like in English" and "you both like Apple TV, on the strength of one show
+each" cannot be the answer.
+
 **Sync** between two phones is a household code plus a Netlify Blobs document,
-merged last-write-wins per profile. The code is obscurity, not security, and
-Settings says so in those words.
+merged per key with tombstones so a save made offline on one phone is not
+lost. The code is obscurity, not security, and Settings says so in those
+words.
 
 ## Trailers with no API key
 
@@ -109,7 +138,10 @@ npm run shots            # drive it in an iPhone viewport, capture screenshots
 npm test                 # curated ids, service worker, trailers, interactions
 node scripts/test-sw.mjs         # the service worker's four caching rules
 node scripts/test-trailer.mjs    # trailer resolution against live YouTube
+node scripts/test-taste.mjs      # the model distinguishes, and never reads a like as a dislike
+node scripts/test-together.mjs   # Together finds real overlap, or admits there is none
 node scripts/check-curated.mjs   # every hand-written note points at the right show
+node scripts/diagnose-taste.mjs  # not a test: prints what the model believes, for two people
 ```
 
 ## Deploying to Netlify

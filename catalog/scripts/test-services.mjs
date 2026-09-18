@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { chromium, devices } from 'playwright';
 import { installLiveApiShim, skipFirstRun } from './live-shim.mjs';
 import { hydrate } from '../src/lib/catalogue.js';
-import { buildIdf } from '../src/lib/taste.js';
+import { buildBaseline } from '../src/lib/taste.js';
 import { rankCatalogue } from '../src/lib/rank.js';
 import { countByService, bucketOf, serviceById, SERVICES } from '../src/lib/services.js';
 import { trimSeen } from '../src/lib/store.js';
@@ -26,7 +26,7 @@ const check = (n, ok, d = '') => { console.log(`  ${ok ? '✓' : '✗'} ${n}${d 
 /* ── 1. the whole index is ranked and handed over ───────────────────────── */
 const load = p => JSON.parse(readFileSync(p, 'utf8')).shows.map(hydrate);
 const catalogue = [...load('public/catalogue-core.json'), ...load('public/catalogue.json')];
-buildIdf(catalogue);
+buildBaseline(catalogue);
 
 console.log(`catalogue: ${catalogue.length.toLocaleString()} shows`);
 const ranked = rankCatalogue(catalogue, {

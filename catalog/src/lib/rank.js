@@ -35,7 +35,7 @@ import { totalTime, regular, cliffhangerRisk, shapeOfShow, isFinished } from './
 import { getEnding } from '../data/curated.js';
 import { sessionPenalty } from './session.js';
 import { ratingOf, saySample, PRIOR } from './votes.js';
-import { featuresOf, prettyFeature } from './taste.js';
+import { featuresOf, prettyFeature, idfOf } from './taste.js';
 
 /* ─────────────────────────────────────────────────────── commitment ───── */
 
@@ -474,23 +474,54 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
 
     // Shared ground is worth more than the sum of two separate enthusiasms:
     // a thing you BOTH already like is the actual answer to "what do we watch".
+    //
+    // Counted by STRENGTH rather than by how many features happen to line up.
+    // Two features you both mildly tolerate used to outscore one you are both
+    // certain about, which is how the Together list filled with the broadly
+    // acceptable middle instead of the things you actually have in common.
     const feats = featuresOf(show);
-    const agree = feats.filter(f => common.agreed.has(f));
-    const clash = feats.filter(f => common.contested.has(f));
+    const agree = feats.filter(f => common.agreed.has(f))
+                       .sort((a, b) => (common.strength.get(b) ?? 0) - (common.strength.get(a) ?? 0));
+    const clash = feats.filter(f => common.contested.has(f))
+                       .sort((a, b) => (common.strength.get(b) ?? 0) - (common.strength.get(a) ?? 0));
+    const agreeOn = agree.reduce((n, f) => n + (common.strength.get(f) ?? 0), 0);
+    const clashOn = clash.reduce((n, f) => n + (common.strength.get(f) ?? 0), 0);
+
+    /**
+     * Whether you are BOTH leaning in, as opposed to neither of you objecting.
+     *
+     * Taste counts twice on this screen, and deliberately. Every other term in
+     * a personal score is a fact about the show: its rating, its length, how
+     * recent it is. Two people share those by definition, so summing two
+     * personal scores quietly makes the shared part of the answer the part
+     * that has nothing to do with either of you. A well-reviewed show nobody
+     * here has any signal for beat a show one of you would love and the other
+     * would happily sit through, and the Together list filled with the
+     * broadly acceptable middle: correct by the arithmetic, useless on a sofa.
+     *
+     * The minimum, so it is only positive when it is true of both of you, and
+     * so one person's enthusiasm cannot buy the other's indifference.
+     */
+    const leanEach = per.map(x => x.s.terms.find(t => t.name === 'taste')?.value ?? 0);
+    const bothLean = Math.min(...leanEach);
 
     scored.push({
       show, per,
       terms: [
         ...per.flatMap(x => x.s.terms.map(t => ({ ...t, person: x.person.name }))),
-        ...(agree.length ? [{ name: 'you both like', value: +(agree.length * 1.8).toFixed(2),
+        ...(agree.length ? [{ name: 'you both like', value: +(agreeOn * 1.4).toFixed(2),
           why: `${agree.slice(0, 2).map(prettyFeature).join(' and ')}, you both do` }] : []),
-        ...(clash.length ? [{ name: 'you disagree', value: -(clash.length * 1.5).toFixed(2),
+        ...(clash.length ? [{ name: 'you disagree', value: -(clashOn * 1.1).toFixed(2),
           why: `${clash.slice(0, 2).map(prettyFeature).join(' and ')}, which one of you likes and the other does not` }] : []),
+        ...(Math.abs(bothLean) > 0.05 ? [{ name: 'both of you', value: +(bothLean * 1.6).toFixed(2),
+          why: bothLean > 0
+            ? `the one of you who is less keen still leans towards this`
+            : `one of you leans away from this` }] : []),
       ],
       // Weighted to whoever wants it least, and penalised when you are far
       // apart, because "one of us will be bored" is the real failure mode.
       total: worst * 2 + scores.reduce((a, b) => a + b, 0) * 0.4 - spread * 0.3
-             + agree.length * 1.8 - clash.length * 1.5,
+             + agreeOn * 1.4 - clashOn * 1.1 + bothLean * 1.6,
       warnings: [...new Set(per.flatMap(x => x.s.warnings))],
       agree: agree.map(prettyFeature),
       clash: clash.map(prettyFeature),
@@ -513,23 +544,58 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
  * way to say "you disagree about horror". Knowing that is more useful than any
  * single recommendation, because it explains the evenings that go wrong.
  */
+/**
+ * How specific a feature has to be before two people agreeing about it counts
+ * as taste. 1.0 in inverse-document-frequency is roughly "on less than a third
+ * of the catalogue", which keeps genres and networks and drops language.
+ */
+const MIN_DISTINCTIVE = 1.0;
+
+/** And how many times each of you has to have met it. */
+const MIN_SIGHTINGS = 2;
+
 export function commonGround(people, threshold = 0.5) {
-  const agreed = new Set(), contested = new Set();
-  if (people.length < 2) return { agreed, contested };
+  const agreed = new Set(), contested = new Set(), strength = new Map();
+  if (people.length < 2) return { agreed, contested, strength };
   const all = new Set(people.flatMap(p => Object.keys(p.taste?.weights || {})));
   for (const f of all) {
+    // A shared taste has to be for something more specific than a third of
+    // television. Without this rule the answer was always "you both like in
+    // English", on 13 of 15 recommendations, because two people who both watch
+    // English-language television agree about it completely and it tells them
+    // nothing. Language is a fact about a household, not a taste within one.
+    //
+    // Stated as distinctiveness rather than as a ban on lang:, because two
+    // people who both seek out Spanish-language television HAVE found something
+    // real about themselves and should be told so.
+    if (idfOf(f) < MIN_DISTINCTIVE) continue;
+
+    // And it has to have come up more than once for each of you. "You both
+    // like Apple TV" off one show each is not a finding about a household, it
+    // is a coincidence between two shows, and believing it turned the whole
+    // Together list into one streaming service's catalogue. A personal lean is
+    // allowed to rest on a single sighting; a claim about the two of you is not.
+    if (people.some(p => (p.taste?.seenOn?.[f] ?? 0) < MIN_SIGHTINGS)) continue;
+
     const ws = people.map(p => p.taste?.weights?.[f] ?? 0);
-    if (ws.every(w => w >= threshold)) agreed.add(f);
-    // A real clash: one of you clearly likes it and another clearly does not.
-    else if (Math.max(...ws) >= threshold && Math.min(...ws) <= -threshold) contested.add(f);
+    if (ws.every(w => w >= threshold)) {
+      agreed.add(f);
+      // Worth whatever the LEAST enthusiastic of you thinks. An agreement is
+      // only as strong as the person who cares least about it.
+      strength.set(f, Math.min(...ws));
+    } else if (Math.max(...ws) >= threshold && Math.min(...ws) <= -threshold) {
+      // A real clash: one of you clearly likes it and another clearly does not.
+      contested.add(f);
+      strength.set(f, Math.max(...ws) - Math.min(...ws));
+    }
   }
-  return { agreed, contested };
+  return { agreed, contested, strength };
 }
 
 /** A readable summary of the household, for the Together screen. */
 export function describeCommonGround(people) {
-  const { agreed, contested } = commonGround(people);
-  const rank = f => Math.min(...people.map(p => Math.abs(p.taste?.weights?.[f] ?? 0)));
+  const { agreed, contested, strength } = commonGround(people);
+  const rank = f => Math.abs(strength.get(f) ?? 0);
   const top = set => [...set].sort((a, b) => rank(b) - rank(a)).slice(0, 4).map(prettyFeature);
   return {
     agreed: top(agreed),
@@ -543,9 +609,31 @@ function togetherHeadline(per, agree = [], clash = []) {
     return `You both like ${agree.slice(0, 2).map(prettyFeature).join(' and ')}.` +
            (clash.length ? ` (You differ on ${prettyFeature(clash[0])}.)` : '');
   }
-  const bits = per.map(x => {
-    const top = x.s.terms.find(t => t.value > 0.5 && t.why);
-    return top ? `${x.person.name}: ${top.why}` : `${x.person.name}: nothing either way yet`;
-  });
-  return bits.join(' · ');
+
+  // Nothing shared to point at, so fall back to why each of you separately
+  // might want it. Preferring a reason that is actually DIFFERENT for each of
+  // you: the old version took each person's top term, and each person's top
+  // term is almost always the show's rating, so it printed
+  //
+  //   Skylar: rated 9.5 by 27k people on IMDb · Anja: rated 9.5 by 27k people on IMDb
+  //
+  // which is one fact about the show, said twice, with two names stuck on it.
+  // It looks like personalisation and is the exact opposite of it.
+  const ranked = per.map(x => x.s.terms.filter(t => t.value > 0.5 && t.why)
+                                       .sort((a, b) => b.value - a.value));
+  const mine = ranked.map((list, i) =>
+    list.find(t => !ranked.some((other, j) => j !== i && other.some(u => u.why === t.why))));
+  // Whoever has something of their own to say, says it. Requiring ALL of you
+  // to have one threw away a real reason whenever the other person's signal
+  // happened to be just under the bar, and printed "nothing points here" over
+  // the top of it.
+  const said = per.map((x, i) => mine[i] && `${x.person.name}: ${mine[i].why}`).filter(Boolean);
+  if (said.length) return said.join(' · ');
+
+  // Everything either of you might like it for is the same thing. Say it once,
+  // and say that it is not personal, because it is not.
+  const shared = ranked.flat()[0];
+  return shared
+    ? `Nothing either of you has taught it points here, but ${shared.why}`
+    : 'Neither of you has taught it enough to say';
 }

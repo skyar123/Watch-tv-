@@ -13,18 +13,44 @@
  *
  * This is a Naive Bayes log-likelihood ratio instead:
  *
- *     score(f) = log( P(f | you liked it) / P(f | you hid it) )
+ *     score(f) = log( P(f | you liked it) / P(f | you rejected it) )
  *
- * with Laplace smoothing. It answers the right question — does this feature
- * DISTINGUISH what you keep from what you throw away — and it has the property
- * the additive model lacked: a feature that appears equally in both scores
- * exactly zero, and says so, because it genuinely tells us nothing about you.
+ * It answers the right question, which is whether a feature DISTINGUISHES what
+ * you keep from what you throw away, and it has the property the additive model
+ * lacked: a feature that appears equally on both sides scores exactly zero, and
+ * says so, because it genuinely tells us nothing about you.
  *
- * Three refinements on top, all of which matter with swipe-rate data:
+ * WHAT "YOU REJECTED IT" MEANS BEFORE YOU HAVE REJECTED ANYTHING
+ *
+ * The version before this one smoothed both sides with a flat Laplace constant.
+ * On a profile with hides that is fine. On a profile with only likes, which is
+ * every profile for its first week, it was catastrophic and silent: the hidden
+ * side collapsed to exactly 0.5, so the model was asking "is this feature on
+ * more than half of everything you like?" and marking down everything else.
+ *
+ * Measured, on someone who had loved six shows and hidden nothing: 16 of their
+ * 22 features scored NEGATIVE, including three features of a show they had
+ * explicitly told us they loved. Someone who loved Heartstopper came out with
+ * queer stories at -3.02. The model was reading a stated love as a stated
+ * dislike, and the feature it punished hardest was always the most specific
+ * one, because catalogue rarity multiplied the magnitude of the error.
+ *
+ * The fix is to say what the missing side actually is. Before you have rejected
+ * anything, the honest assumption is that you reject television at the rate
+ * television exists: so the catalogue's own base rate becomes the prior on the
+ * hidden side, mixed in with a fixed weight and washed out by real hides as
+ * they arrive. With no hides that makes the score a lift against the catalogue
+ * (you picked this 20x more often than television offers it). With many hides
+ * it is the contrastive ratio it always was. There is no switch between the two
+ * modes and no threshold: it is one formula that degrades correctly.
+ *
+ * Catalogue rarity is no longer a separate multiplier, because the lift already
+ * contains it. Applying it twice was what turned a single sighting of a rare
+ * network into the strongest opinion in the profile.
+ *
+ * Two refinements remain, both of which matter with swipe-rate data:
  *   • recency, because taste drifts and a swipe from March is not a swipe today
  *   • per-feature confidence, so one sighting cannot dominate
- *   • catalogue rarity, so a distinguishing feature that is also rare counts
- *     for more than a distinguishing feature everyone shares
  */
 import { regular } from './derive.js';
 import { getRepresentation } from './representation.js';
@@ -89,25 +115,73 @@ export function featuresOf(show) {
   return f;
 }
 
-/* ─────────────────────────────────────── catalogue-level feature rarity ── */
+/* ──────────────────────────────── what television looks like on average ── */
 
+/**
+ * The base rate of every feature across the whole catalogue.
+ *
+ * This is the reference the model measures a person against. Without it there
+ * is nothing to compare a like TO, and "you like drama" is indistinguishable
+ * from "a third of all television is drama". Rebuilt as the pool grows.
+ */
 let IDF = null;
+let BASE = null;
 
-export function buildIdf(catalogue) {
+export function buildBaseline(catalogue) {
   const df = new Map();
   for (const show of catalogue) for (const f of featuresOf(show)) df.set(f, (df.get(f) || 0) + 1);
   const N = catalogue.length || 1;
-  const idf = new Map();
-  for (const [f, n] of df) idf.set(f, Math.min(3.2, Math.max(0.25, Math.log(N / (1 + n)))));
+  const idf = new Map(), base = new Map();
+  for (const [f, n] of df) {
+    idf.set(f, Math.min(3.2, Math.max(0.25, Math.log(N / (1 + n)))));
+    // Floored, because a feature the catalogue has never recorded would make
+    // the lift infinite. One in ten thousand is the smallest rate we claim to
+    // be able to measure with 81k shows.
+    base.set(f, Math.max(1e-4, n / N));
+  }
   IDF = idf;
-  return idf;
+  BASE = base;
+  return { idf, base, catalogueSize: N };
 }
+
 export const idfOf = f => IDF?.get(f) ?? 1;
 export const idfTable = () => IDF;
 
+/**
+ * How common this feature is across all of television, 0 to 1.
+ *
+ * The fallback of 0.02 is for a feature the baseline has never seen, which
+ * happens when a profile carries a show the current pool does not. It is
+ * deliberately unremarkable: an unknown feature should not read as a rare and
+ * exciting one.
+ */
+export const baseRateOf = f => BASE?.get(f) ?? 0.02;
+
 /* ──────────────────────────────────────────────────────── the profile ──── */
 
-const LAPLACE = 0.6;
+/**
+ * How much of the catalogue's own shape to mix into each side, in the same
+ * units as SIGNAL above. A loved show is 4 and a hide is 2.2.
+ *
+ * The hidden side gets the larger prior because it is the side that is usually
+ * empty, and because a hide is a cheap flick of the thumb: it should take a few
+ * of them to talk the model out of the assumption that you reject television at
+ * the rate television exists.
+ */
+const PRIOR_LIKED = 4;
+const PRIOR_HIDDEN = 6;
+
+/**
+ * The most a single feature is allowed to say, before confidence.
+ *
+ * e^3 is twenty to one. Past that the arithmetic is still meaningful but the
+ * evidence is not: with six shows on file, "you pick this 20x more often than
+ * television offers it" and "you pick it 500x more often" are the same
+ * observation seen through a rarer feature, and letting the second outrank
+ * everything is how one sighting of an obscure network became a person's
+ * defining trait.
+ */
+const MAX_LIFT = 3;
 
 /**
  * Build a taste profile from everything this person has done.
@@ -118,11 +192,38 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
   // Weighted feature counts, kept separately for liked and hidden so the ratio
   // can be taken. This separation IS the model.
   const likeF = new Map(), hideF = new Map();
+  // How many SHOWS carry each feature, as opposed to how much weighted mass.
+  // Confidence is a question about sightings, not about how hard you pressed:
+  // one loved show carries the mass of two saves but it is still one show.
+  const seenOn = new Map();
   const evidence = {}, against = {};
   let likeTotal = 0, hideTotal = 0;
   const counts = { loved: 0, finished: 0, saved: 0, liked: 0, started: 0, hidden: 0 };
 
-  const record = (show, signal, at) => {
+  /**
+   * ONE RECORD PER SHOW, and this is not a detail.
+   *
+   * Tapping "Love it" writes BOTH the watched sentinel and a loved save,
+   * because it means two separate true things: you have seen it, and you liked
+   * it. The three loops below then read the same show twice, so it went in
+   * twice: two entries in the sample size, two sightings of every feature, and
+   * the weighted mass of a loved show plus a finished one for a single
+   * opinion. Everything downstream that asks "how many shows is this based
+   * on" was being answered with roughly double.
+   *
+   * So the signals are collected first and the strongest one per show wins.
+   */
+  const RANK = { hidden: 5, loved: 4, finished: 3, saved: 2, liked: 2, started: 1 };
+  const strongest = new Map();
+  const claim = (key, show, signal, at) => {
+    const prev = strongest.get(key);
+    // A hide outranks everything: it is the most recent decisive thing said
+    // about a show that is somehow filed in two places at once.
+    if (prev && RANK[prev.signal] >= RANK[signal]) return;
+    strongest.set(key, { show, signal, at });
+  };
+
+  const record = ({ show, signal, at }) => {
     const w = SIGNAL[signal] * recency(at, now);
     if (!(w > 0)) return;
     counts[signal]++;
@@ -131,6 +232,7 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
     if (positive) likeTotal += w; else hideTotal += w;
     for (const f of featuresOf(show)) {
       bucket.set(f, (bucket.get(f) || 0) + w);
+      seenOn.set(f, (seenOn.get(f) || 0) + 1);
       const store = positive ? evidence : against;
       (store[f] ||= []);
       if (!store[f].includes(show.name)) store[f].push(show.name);
@@ -143,46 +245,50 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
     const at = Math.max(...Object.values(watchedEps).filter(Number.isFinite), 0) || null;
     // "__all" means the person told us they have seen the whole thing. That is
     // a first-class signal and does not need the episode list to be loaded.
-    if (watchedEps.__all) { record(show, 'finished', watchedEps.__all); continue; }
+    if (watchedEps.__all) { claim(key, show, 'finished', watchedEps.__all); continue; }
     const eps = regular(show.episodes);
     const done = Object.keys(watchedEps).length;
     if (!done) continue;
-    if (!eps.length) { record(show, 'started', at); continue; }
-    record(show, done / eps.length >= 0.9 ? 'finished' : 'started', at);
+    if (!eps.length) { claim(key, show, 'started', at); continue; }
+    claim(key, show, done / eps.length >= 0.9 ? 'finished' : 'started', at);
   }
   for (const [key, meta] of Object.entries(profileView.saved || {})) {
     const show = showsByKey.get(key);
     if (!show) continue;
     // "I loved this" is the clearest thing anyone can tell a recommender, and
     // it is worth more than a save or a swipe.
-    record(show, meta?.loved ? 'loved' : meta?.viaSwipe ? 'liked' : 'saved', meta?.addedAt);
+    claim(key, show, meta?.loved ? 'loved' : meta?.viaSwipe ? 'liked' : 'saved', meta?.addedAt);
   }
   for (const [key, at] of Object.entries(profileView.notForMe || {})) {
     const show = showsByKey.get(key);
-    if (show) record(show, 'hidden', typeof at === 'number' ? at : null);
+    if (show) claim(key, show, 'hidden', typeof at === 'number' ? at : null);
   }
+  for (const signal of strongest.values()) record(signal);
 
   const weights = {};
   const seen = new Set([...likeF.keys(), ...hideF.keys()]);
   for (const f of seen) {
     const l = likeF.get(f) || 0;
     const h = hideF.get(f) || 0;
+    const base = baseRateOf(f);
 
-    // P(feature | liked) over P(feature | hidden), smoothed so a feature
-    // absent from one side does not produce an infinity.
-    const pLike = (l + LAPLACE) / (likeTotal + 2 * LAPLACE);
-    const pHide = (h + LAPLACE) / (hideTotal + 2 * LAPLACE);
-    const logOdds = Math.log(pLike / pHide);
+    // P(feature | liked) over P(feature | rejected), both smoothed toward the
+    // catalogue rather than toward a flat constant. This one substitution is
+    // the whole fix: with no hides the denominator is the base rate, so the
+    // score reads "you pick this N times more often than television offers
+    // it"; as hides arrive they wash the prior out and it becomes the
+    // contrastive ratio again. Nothing branches on which case we are in.
+    const pLike = (l + PRIOR_LIKED * base) / (likeTotal + PRIOR_LIKED);
+    const pHide = (h + PRIOR_HIDDEN * base) / (hideTotal + PRIOR_HIDDEN);
+    const lift = Math.max(-MAX_LIFT, Math.min(MAX_LIFT, Math.log(pLike / pHide)));
 
-    // One sighting is a hint, four is a pattern. Without this a single swipe
-    // on an unusual network would outrank everything you have ever finished.
-    const support = Math.min(1, (l + h) / 4);
+    // One sighting is a hint, several are a pattern. n/(n+2) rather than a
+    // hard threshold so a second sighting is a real step up (0.33 to 0.50) and
+    // a tenth is barely one, which is the shape of actually learning something.
+    const n = seenOn.get(f) || 0;
+    const support = n / (n + 2);
 
-    // A feature that both distinguishes you AND is rare across television is
-    // worth more than one that distinguishes you but everyone shares.
-    const rarity = 0.55 + Math.min(1, idfOf(f) / 3) * 0.45;
-
-    weights[f] = logOdds * support * rarity * 3;
+    weights[f] = lift * support * 1.8;
   }
 
   // Said out loud in Settings. Not discounted for being common, and not
@@ -197,6 +303,10 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
                      counts.started + counts.hidden;
   return {
     weights, evidence, against, counts, sampleSize,
+    // How many shows each feature was actually seen on. The weights already
+    // discount a single sighting, but some callers need to make a stronger
+    // claim than a personal lean and have to be able to ask.
+    seenOn: Object.fromEntries(seenOn),
     pos: likeTotal, neg: hideTotal,
     // Whether there is enough of BOTH to contrast. All likes and no hides is
     // a much weaker profile than an even split, and the UI should say so.
@@ -261,7 +371,13 @@ function phrase(matched, opposed, because) {
     }
     return null;
   }
-  const top = matched.slice(0, 2).map(m => prettyFeature(m.feature));
+  // Name something worth naming. Sorted by weight alone, the second slot was
+  // almost always "in English", which is true, carries a real positive weight,
+  // and tells the reader nothing: every reason on screen ended with the same
+  // two words. Distinctive features go first and the rest only fill a gap.
+  const notable = matched.filter(m => idfOf(m.feature) >= 1);
+  const named = [...notable, ...matched.filter(m => !notable.includes(m))].slice(0, 2);
+  const top = named.map(m => prettyFeature(m.feature));
   let s = top.join(' and ');
   const names = because.filter(b => b !== 'you set this yourself');
   if (names.length) s += `, like ${names.slice(0, 2).join(' and ')}`;

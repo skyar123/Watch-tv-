@@ -8,11 +8,12 @@
  */
 import { readFileSync } from 'node:fs';
 import { hydrate } from '../src/lib/catalogue.js';
-import { buildTaste, buildIdf, scoreShow, explainTaste, prettyFeature } from '../src/lib/taste.js';
+import { buildTaste, buildBaseline, scoreShow, explainTaste, prettyFeature,
+         featuresOf } from '../src/lib/taste.js';
 
 const load = p => JSON.parse(readFileSync(p, 'utf8')).shows.map(hydrate);
 const catalogue = [...load('public/catalogue-core.json'), ...load('public/catalogue.json')];
-buildIdf(catalogue);
+buildBaseline(catalogue);
 const byName = n => catalogue.find(s => s.name === n);
 
 let fails = 0;
@@ -79,6 +80,53 @@ console.log('   likes:   ' + e.likes.map(x => `${x.label} ${x.weight > 0 ? '+' :
 console.log('   avoids:  ' + e.dislikes.map(x => `${x.label} ${x.weight}`).join(', '));
 console.log('   neutral: ' + (e.neutral.map(x => x.label).join(', ') || '(none)'));
 check('it can state both sides', e.likes.length > 0 && e.dislikes.length > 0);
+
+console.log('\n7. a profile with NO hides must not read a like as a dislike');
+/**
+ * The regression this whole file exists for now. Smoothing both sides with a
+ * flat constant pinned the hidden side at exactly 0.5, so the model scored
+ * every feature against "is this on more than half of what you like" and
+ * marked down everything else. Measured on six loved shows and nothing hidden,
+ * 16 of 22 features came out NEGATIVE, three of them on a show the person had
+ * explicitly said they loved.
+ */
+const loved = names => ({
+  watched: Object.fromEntries(names.map(n => [byName(n).key, { __all: Date.now() }])),
+  saved: Object.fromEntries(names.map(n => [byName(n).key, { addedAt: Date.now(), loved: true }])),
+  notForMe: {}, taste: { explicit: {} },
+});
+const onlyLikes = buildTaste(loved(
+  ['Breaking Bad', 'The Wire', 'Chernobyl', 'Succession', 'Severance', 'Fargo']), showsByKey);
+const ws = Object.values(onlyLikes.weights);
+const negatives = ws.filter(w => w < -0.05).length;
+check('most of what it believes is positive', negatives < ws.length / 3,
+      `${negatives} of ${ws.length} negative`);
+
+const bb = featuresOf(byName('Breaking Bad')).map(f => [f, onlyLikes.weights[f] ?? 0]);
+const punished = bb.filter(([, w]) => w < -0.5);
+check('nothing on a show they LOVED is strongly negative', punished.length === 0,
+      punished.map(([f, w]) => `${prettyFeature(f)} ${w.toFixed(2)}`).join(', ') || 'none');
+
+console.log('\n8. it measures you against television, not against your own average');
+// AMC is 0.07% of the catalogue and drama is 31% of it. Picking one AMC show
+// out of six is a far louder signal than picking four dramas out of six, and
+// the old model could not express that at all: it compared both against the
+// person's own library, where drama was simply more numerous.
+const amc = onlyLikes.weights['network:AMC'] ?? 0;
+const dramaW = onlyLikes.weights['genre:Drama'] ?? 0;
+check('a rare network they picked scores above a genre a third of TV shares',
+      amc > dramaW, `AMC ${amc.toFixed(2)} vs drama ${dramaW.toFixed(2)}`);
+check('but one sighting is still capped below certainty', amc < 2.5, amc.toFixed(2));
+
+console.log('\n9. one show is one show, however many ways it was recorded');
+// "Love it" writes the watched sentinel AND a loved save. Reading both loops
+// counted the show twice: twice in the sample size, twice in every feature.
+const one = buildTaste(loved(['Breaking Bad']), showsByKey);
+check('a finished-and-loved show counts once', one.sampleSize === 1, `sampleSize ${one.sampleSize}`);
+check('and is seen once per feature', (one.seenOn['genre:Drama'] ?? 0) === 1,
+      `genre:Drama seen ${one.seenOn['genre:Drama']}x`);
+check('the strongest signal is the one kept', one.counts.loved === 1 && one.counts.finished === 0,
+      `loved ${one.counts.loved}, finished ${one.counts.finished}`);
 
 console.log(`\n${fails ? `${fails} failure(s)` : 'the model distinguishes'}`);
 process.exit(fails ? 1 : 0);
