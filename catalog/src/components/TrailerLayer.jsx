@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { Volume2, VolumeX, Play } from 'lucide-react';
 
 /**
  * The autoplaying trailer behind a feed card.
@@ -42,6 +42,10 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
   /** The browser refused to unmute, so the UI must not pretend otherwise. */
   const [blocked, setBlocked] = useState(false);
   const [phase, setPhase] = useState('idle');   // idle | loading | playing | failed
+  /** Asked to play, and nothing happened. See the watchdog below. */
+  const [stalled, setStalled] = useState(false);
+  /** Bumped to force the player to be built again from scratch. */
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     if (!active || !videoKey) return;
@@ -58,6 +62,13 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           autoplay: 1,
           mute: 1,               // required for iOS inline autoplay, full stop
           playsinline: 1,        // otherwise Safari goes fullscreen on play
+          // The IFrame API talks to the embed over postMessage, and without an
+          // origin it is free to refuse the handshake. When that happens
+          // onReady never fires, so the card sits on its backdrop for ever with
+          // no error: the exact "autoplay isn't working" shape, and the exact
+          // thing a stubbed player in a test can never reproduce.
+          origin: typeof location !== 'undefined' ? location.origin : undefined,
+          enablejsapi: 1,
           controls: 0,
           loop: 1,
           playlist: videoKey,    // single-video loop needs the id repeated here
@@ -101,7 +112,7 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
       try { player?.destroy?.(); } catch { /* not constructed yet */ }
       playerRef.current = null;
     };
-  }, [videoKey, active, onState]);
+  }, [videoKey, active, onState, retry]);
 
   /**
    * Mute is driven from the parent so only one card can ever be audible.
@@ -135,6 +146,47 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
     return () => { if (timer) clearTimeout(timer); };
   }, [muted, phase]);
 
+  /**
+   * DID IT ACTUALLY START?
+   *
+   * iOS refuses autoplay outright in Low Power Mode, in Low Data Mode, and when
+   * Settings > Accessibility > Motion > Auto-Play Video Previews is off. None
+   * of those are visible to the page: there is no event, no error, no flag to
+   * read. The embed loads, sits at zero, and the card shows a still.
+   *
+   * That is what "the autoplay wasn't working" looks like from the sofa, and
+   * the app had nothing to say about it and no way to start the video by hand.
+   * A phone in Low Power Mode is not a broken app, but a card with no play
+   * button is.
+   *
+   * So if nothing is playing a few seconds after the player was asked to start,
+   * a Play button appears. Tapping it calls playVideo() from inside a real user
+   * gesture, which every one of those settings does honour, and it is the one
+   * thing that works no matter which of them is the cause.
+   */
+  useEffect(() => {
+    setStalled(false);
+    if (!active || !videoKey) return;
+    if (phase === 'playing') return;
+    const t = setTimeout(() => setStalled(true), 4500);
+    return () => clearTimeout(t);
+  }, [active, videoKey, phase]);
+
+  /** Start it by hand. The gesture is the whole point. */
+  const startByHand = () => {
+    setStalled(false);
+    const p = playerRef.current;
+    try {
+      if (p?.playVideo) { p.mute?.(); p.playVideo(); return; }
+    } catch { /* fall through to a reload */ }
+    // No player at all: the API never loaded or the handshake failed. Rebuild.
+    // The nonce is what actually does it: the player effect keys on it, and
+    // setting phase alone would not rebuild anything because phase is not one
+    // of its dependencies.
+    apiPromise = null;
+    setRetry(n => n + 1);
+  };
+
   if (!videoKey) return null;
 
   return (
@@ -154,6 +206,26 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           </div>
         </div>
       </div>
+
+      {/* Nothing is playing and something should be. Say so, and offer the fix. */}
+      {active && stalled && phase !== 'playing' && (
+        <button
+          type="button"
+          onClick={e => { e.stopPropagation(); startByHand(); }}
+          className="absolute inset-x-0 top-1/2 z-30 mx-auto flex w-max -translate-y-1/2
+                     flex-col items-center gap-2"
+          aria-label="Play the trailer"
+        >
+          <span className="grid h-[4.5rem] w-[4.5rem] place-items-center rounded-full
+                           glass border border-white/25 text-white active:scale-90 transition">
+            <Play size={30} fill="currentColor" />
+          </span>
+          <span className="text-shadow-soft rounded-full glass px-2.5 py-1 text-[11px]
+                           text-haze-200">
+            {phase === 'failed' ? 'Trailer would not load. Tap to retry.' : 'Tap to play'}
+          </span>
+        </button>
+      )}
 
       {phase === 'playing' && (
         <button

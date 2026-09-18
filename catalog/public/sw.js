@@ -16,7 +16,9 @@
  * say how old the thing on screen is. Cached data is fine; cached data that
  * looks live is not.
  */
-const VERSION    = 'v2';
+// Bumped whenever the worker's own rules change, which drops every cache it
+// used to own. v3 adds the content-addressed catalogue and the manifest.
+const VERSION    = 'v3';
 const ASSETS     = `tonight-assets-${VERSION}`;
 const API        = `tonight-api-${VERSION}`;
 const API_TIMEOUT_MS = 3500;   // fall back to cache after this, not never

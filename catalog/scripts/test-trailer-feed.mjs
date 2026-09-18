@@ -40,12 +40,14 @@ await page.addInitScript(() => {
       window.__players.push(this);
       // The real API replaces the host node with an iframe.
       const f = document.createElement('iframe');
+      this.opts = opts;
       f.setAttribute('data-fake-yt', opts.videoId);
       f.src = `https://www.youtube-nocookie.com/embed/${opts.videoId}`;
       host.replaceWith(f);
       setTimeout(() => {
         if (this.destroyed) return;
         opts.events?.onReady?.({ target: this });
+        if (window.__refuseAutoplay) return;      // iOS said no; nothing happens
         this.playing = true;
         opts.events?.onStateChange?.({ data: State.PLAYING, target: this });
       }, 30);
@@ -60,7 +62,17 @@ await page.addInitScript(() => {
     unMute() { if (!window.__refuseUnmute) this.muted = false; }
     isMuted() { return this.muted; }
     setVolume() {}
-    playVideo() { this.playing = true; }
+    /**
+     * Refuses to start when the page asks it to, which is what iOS does in Low
+     * Power Mode, Low Data Mode, and with Auto-Play Video Previews turned off.
+     * There is no event and no flag for any of those: the embed simply sits
+     * there. A gesture is always honoured, so `byGesture` models that.
+     */
+    playVideo(byGesture) {
+      if (window.__refuseAutoplay && !byGesture) return;
+      this.playing = true;
+      this.opts?.events?.onStateChange?.({ data: State.PLAYING, target: this });
+    }
     destroy() { this.destroyed = true; this.playing = false; }
   }
   window.YT = { Player: FakePlayer, PlayerState: State };
@@ -189,6 +201,54 @@ if (limited) console.log(`   ~ = rate limited, excluded from the hit rate (${lim
 check('most answered lookups find a trailer',
   answered === 0 || got >= Math.ceil(answered * 0.6), `${got}/${answered} answered`);
 
-console.log(`\n${fails ? `${fails} failure(s)` : 'trailer playback wiring behaves (real playback not testable here)'}`);
+/**
+ * The case Anja's iPhone actually hit: the embed loads and refuses to play.
+ *
+ * iOS blocks autoplay in Low Power Mode, in Low Data Mode, and when
+ * Accessibility > Motion > Auto-Play Video Previews is off. The page cannot
+ * see any of that: no event, no error, no flag. The card just showed a still
+ * with no play button, which from the sofa is "the autoplay isn't working" and
+ * from the code is indistinguishable from working.
+ */
+console.log('\nwhen the browser refuses to autoplay');
+/**
+ * Force a trailer key. In this sandbox every real lookup comes back
+ * youtube_rate_limited, so there is no video to refuse to play and the card
+ * correctly shows nothing at all. That is right behaviour and the wrong
+ * starting point for this test.
+ */
+await page.route('**/api/trailer**', route => route.fulfill({
+  status: 200, contentType: 'application/json',
+  body: JSON.stringify({ key: 'dQw4w9WgXcQ', source: 'youtube-search',
+                         confidence: 'high', title: 'Stub trailer',
+                         channel: 'Test', why: ['stubbed for this test'],
+                         fetchedAt: Date.now() }),
+}));
+await page.addInitScript(() => { window.__refuseAutoplay = true; });
+await page.reload({ waitUntil: 'domcontentloaded' });
+await page.waitForSelector('.feed-card', { timeout: 30000 });
+// Enrichment has to land, then the 4.5s watchdog has to fire on top of it.
+await page.waitForFunction(
+  () => /Tap to play|would not load/.test(document.body.innerText),
+  { timeout: 20000 }).catch(() => {});
+
+const play = page.locator('button[aria-label="Play the trailer"]');
+check('a play button appears instead of a silent still', await play.count() > 0,
+      `${await play.count()} found`);
+if (await play.count()) {
+  const box = await play.first().boundingBox();
+  check('and it is big enough to hit', box.height >= 44 && box.width >= 44,
+        `${Math.round(box.width)}x${Math.round(box.height)}`);
+  await play.first().click();
+  await page.waitForTimeout(900);
+  const playing = await page.evaluate(() =>
+    Boolean(document.querySelector('iframe[data-fake-yt]')));
+  check('tapping it starts the video', playing);
+  check('and the button goes away once it is playing',
+        await page.locator('button[aria-label="Play the trailer"]').count() === 0);
+}
+await page.evaluate(() => { window.__refuseAutoplay = false; });
+
+console.log(`\n${fails ? `${fails} failure(s)` : 'trailer playback wiring behaves, and a refused autoplay is recoverable'}`);
 await browser.close();
 process.exit(fails ? 1 : 0);
