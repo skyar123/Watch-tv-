@@ -74,6 +74,17 @@ export async function installLiveApiShim(page, { tmdbKey = process.env.TMDB_API_
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(out) });
   });
 
+  await page.route('**/api/videos**', async route => {
+    const { default: videos } = await import('../netlify/functions/videos.js');
+    const res = await videos(new Request(route.request().url()));
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
+  });
+  await page.route('**/api/drops**', async route => {
+    const { default: drops } = await import('../netlify/functions/drops.js');
+    const res = await drops();
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
+  });
+
   // Sync needs Netlify Blobs, which does not exist here. Answer the way the
   // deploy answers when Blobs is missing, so the UI path is the real one.
   await page.route('**/api/household**', route => route.fulfill({
@@ -116,13 +127,13 @@ export async function installLiveApiShim(page, { tmdbKey = process.env.TMDB_API_
  * scripts/test-household.mjs deliberately does NOT call this: the question is
  * the thing it is testing.
  */
-export async function skipFirstRun(page, { profile = 'p1' } = {}) {
-  await page.addInitScript((active) => {
+export async function skipFirstRun(page, { profile = 'p1', startTab = 'feed' } = {}) {
+  await page.addInitScript(({ active, startTab }) => {
     try {
       const raw = localStorage.getItem('tonight:v2');
       const s = raw ? JSON.parse(raw) : {};
       localStorage.setItem('tonight:v2',
-        JSON.stringify({ ...s, active: s.active || active, introSeen: true }));
+        JSON.stringify({ ...s, active: s.active || active, introSeen: true, startTab }));
     } catch { /* a locked-down storage is the test's problem, not this helper's */ }
-  }, profile);
+  }, { active: profile, startTab });
 }

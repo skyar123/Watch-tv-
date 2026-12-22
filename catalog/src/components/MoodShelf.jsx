@@ -4,16 +4,16 @@ import { MOODS, pickForMood } from '../lib/moods.js';
 import { useStore, actions, watchedSet } from '../lib/store.js';
 import { totalTime } from '../lib/derive.js';
 import { availability } from '../lib/providers.js';
-import { HoursChip, StatusBadge, Reason, Unknown } from '../components/bits.jsx';
+import { HoursChip, StatusBadge, Reason, Unknown } from './bits.jsx';
 
 /**
- * Tonight. Pick a mood, get three picks, each with the reason it was picked.
+ * The mood shelf, under the decision on the Tonight tab. Pick a mood, get three picks, each with the reason it was picked.
  *
  * The reasons are not decoration. Every one is generated from the predicate
  * that actually matched in lib/moods.js, so if the reason reads oddly the fix
  * is the predicate, not the copy.
  */
-export default function TonightScreen({ pool, ranked, taste, onOpen, household }) {
+export default function MoodShelf({ pool, ranked, taste, onOpen }) {
   const state = useStore();
   const [mood, setMood] = useState(null);
   const [nonce, setNonce] = useState(0);
@@ -40,18 +40,22 @@ export default function TonightScreen({ pool, ranked, taste, onOpen, household }
    */
   const tasteRank = useMemo(() => {
     const m = new Map();
-    (ranked || []).forEach((s, i) => m.set(s.key, { i, why: s._why, both: s._both }));
+    (ranked || []).forEach((s, i) => m.set(s.key, { score: s._score, why: s._why }));
     return m;
   }, [ranked]);
 
   const picks = useMemo(() => {
     if (!mood) return [];
     const source = ranked?.length ? ranked : pool;
+    const best = Math.max(1, ranked?.[0]?._score ?? 1);
     const all = pickForMood(mood, source, ctx)
       .map(p => {
         const r = tasteRank.get(p.show.key);
-        // A mood is a hard filter; taste decides the order within it.
-        return { ...p, tasteWhy: r?.why, score: p.score + (r ? Math.max(0, 6 - r.i / 12) : 0) };
+        // A mood is a hard filter; how well a show suits you decides the order
+        // within it. This used to count only for the first 72 shows, so for
+        // most moods the picks were the same for everybody.
+        return { ...p, tasteWhy: r?.why,
+                 score: p.score + (r ? 14 * Math.max(-0.3, r.score / best) : 0) };
       })
       .sort((a, b) => b.score - a.score);
     // A little rotation so pressing the mood again gives you something else,
@@ -64,41 +68,7 @@ export default function TonightScreen({ pool, ranked, taste, onOpen, household }
   const moodDef = MOODS.find(m => m.id === mood);
 
   return (
-    <div className="px-safe pt-safe">
-      <header className="pb-3 pt-2">
-        <h1 className="text-[26px] font-bold tracking-tight">
-          {state.isTogether ? 'Tonight, together' : `Tonight, ${state.name}`}
-        </h1>
-        <p className="mt-0.5 text-[13px] text-haze-400">
-          {state.isTogether
-            ? `Picks that suit ${(state.others || []).map(o => o.name).join(' and ')}. ` +
-              'Anything either of you has hidden is out.'
-            : 'What are you in the mood for? Every pick says why it was picked.'}
-        </p>
-      </header>
-
-      {household && (household.agreed.length > 0 || household.contested.length > 0) && (
-        <div className="mb-3 rounded-2xl border border-white/10 bg-white/[.03] p-3">
-          {household.agreed.length > 0 && (
-            <p className="text-[12.5px] leading-snug text-haze-200">
-              <span className="text-mint">You both go for</span>{' '}
-              {household.agreed.join(', ')}.
-            </p>
-          )}
-          {household.contested.length > 0 && (
-            <p className="mt-1 text-[12.5px] leading-snug text-haze-200">
-              <span className="text-gold">You disagree about</span>{' '}
-              {household.contested.join(', ')} — picks leaning that way score lower here.
-            </p>
-          )}
-          {!household.enough && (
-            <p className="mt-1 text-[11px] text-haze-400">
-              Both of you need a few more swipes before this is worth much.
-            </p>
-          )}
-        </div>
-      )}
-
+    <div>
       <div className="grid grid-cols-2 gap-2">
         {MOODS.map(m => (
           <button
@@ -201,7 +171,7 @@ export default function TonightScreen({ pool, ranked, taste, onOpen, household }
           {picks.length > 0 && (
             <p className="mt-3 text-[10.5px] leading-snug text-haze-400">
               Picked from the {(ranked?.length || pool.length)} shows currently loaded, on genre,
-              runtime, rating and status — the fields the data actually has. Ordered by
+              runtime, rating and status: the fields the data actually has. Ordered by
               {state.isTogether ? ' what suits both of you' : ` what ${state.name} saves, finishes and hides`}
               {taste?.sampleSize ? `, from ${taste.sampleSize} signal${taste.sampleSize > 1 ? 's' : ''} so far` : ' (nothing learned yet)'}.
             </p>

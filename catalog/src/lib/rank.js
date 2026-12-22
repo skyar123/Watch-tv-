@@ -29,12 +29,15 @@
  *     has two. Collaborative filtering is not available here, so authorship
  *     kinship stands in for it — weaker on breadth, stronger on explanation.
  */
+import { tagScore, sayTags } from './tags.js';
 import { scoreShow as tasteScore } from './taste.js';
 import { kinshipReason } from './kinship.js';
 import { totalTime, regular, cliffhangerRisk, shapeOfShow, isFinished } from './derive.js';
 import { getEnding } from '../data/curated.js';
 import { sessionPenalty } from './session.js';
 import { ratingOf, saySample, PRIOR } from './votes.js';
+import { factsOf } from './brain.js';
+import { homeOf } from './services.js';
 import { featuresOf, prettyFeature, idfOf } from './taste.js';
 
 /* ─────────────────────────────────────────────────────── commitment ───── */
@@ -51,6 +54,13 @@ export function estimateHours(show, now = Date.now()) {
   if (exact) return { hours: exact.hours, basis: exact.basis, note: exact.note };
 
   const rt = show.averageRuntime;
+  // The episode count itself, from IMDb, for 23,000 shows. A count beats a guess
+  // from how many years something ran: the guess had The Office at 14 seasons.
+  const known = factsOf(show);
+  if (rt && known?.episodes) {
+    return { hours: (known.episodes * rt) / 60, basis: 'counted', episodes: known.episodes,
+             note: `${known.episodes} episodes at about ${rt} min` };
+  }
   if (!rt || !show.premiered) return null;
 
   const start = +String(show.premiered).slice(0, 4);
@@ -110,12 +120,12 @@ export function appetiteOf(profileView, showsByKey) {
   for (const [key, eps] of Object.entries(profileView.watched || {})) {
     const show = showsByKey.get(key);
     if (!show) continue;
-    const all = regular(show.episodes);
-    if (!all.length) continue;
-    const done = Object.keys(eps).length;
     const t = estimateHours(show);
     if (!t) continue;
-    (done / all.length >= 0.9 ? finished : abandoned).push(t.hours);
+    // "Seen it" is a finish. It was being skipped here, because it carries no
+    // episode list, so nobody who used the button ever had an appetite.
+    if (isFinished(show, eps)) { finished.push(t.hours); continue; }
+    if (regular(show.episodes).length) abandoned.push(t.hours);
   }
   if (finished.length < 2) {
     return { known: false, comfortable: null, finished: finished.length,
@@ -137,6 +147,45 @@ export function appetiteOf(profileView, showsByKey) {
 }
 
 /* ────────────────────────────────────────────────────────── scoring ───── */
+
+/** What a perfect sit-next-to-your-favourites is worth. Set by measurement. */
+let NEAR = 44;
+export const tuneNear = v => { NEAR = v; };
+/** What your tag weights are worth, and where nearness stops adding once they speak. */
+let TAGW = 30, CAP = 0.5;
+export const tuneTags = (w, cap) => { TAGW = w; CAP = cap; };
+
+/**
+ * Does it hold up? From season averages over every rated episode.
+ *
+ * A sag only counts if the show never recovers: a weak middle season is a
+ * footnote, a weak last third is a reason not to start.
+ */
+export function arcOf(show) {
+  const q = factsOf(show)?.seasonRatings;
+  if (!q || q.length < 3) return null;
+  const best = Math.max(...q), at = q.indexOf(best);
+  const tail = q.slice(at + 1);
+  const last = q[q.length - 1];
+  const from = tail.findIndex((v, i) => tail.slice(i).every(x => best - x >= 0.7));
+  if (from >= 0 && best - last >= 0.7) {
+    return { kind: 'falls', season: at + 2 + from,
+      text: `Drops off from season ${at + 2 + from}: ${best.toFixed(1)} at its best, ${last.toFixed(1)} by the end` };
+  }
+  if (best - last <= 0.15 && best - Math.min(...q) < 0.9) {
+    return { kind: 'holds', text: `it stays good, ${last.toFixed(1)} in its last season` };
+  }
+  return null;
+}
+
+/** Who made the shows this person loved: maker name -> the shows. */
+export function makersOf(shows) {
+  const m = new Map();
+  for (const s of shows) for (const p of factsOf(s)?.makers || []) {
+    m.set(p, [...(m.get(p) || []), s.name]);
+  }
+  return m;
+}
 
 const term = (name, value, why) => (value ? { name, value: +value.toFixed(2), why } : null);
 
@@ -172,8 +221,41 @@ export function scoreCandidate(show, ctx) {
   //    availability, commitment and the ending warnings entirely. tanh keeps a
   //    strong match strong without letting it be the only thing that matters.
   const t = tasteScore(show, ctx.taste);
+  const aff = ctx.affinity?.(show);
+  const tagged = ctx.tagModel?.contrast > 0 ? tagScore(show, ctx.tagModel) : null;
   if (t.score) {
-    terms.push(term('taste', 6 * Math.tanh(t.score / 18), t.reason));
+    // Labels count for half once the map can speak: they are saying the same
+    // thing with less to go on, and hearing it twice measured worse.
+    terms.push(term('taste', (aff ? 3 : 6) * Math.tanh(t.score / 18), t.reason));
+  }
+
+  // 1b. Nearness: how close this sits to the shows you loved, on a map built
+  //     from what real people love together. This is the term that can tell
+  //     Fleabag from Mrs Brown's Boys. See lib/brain.js; weights were chosen
+  //     with scripts/eval-brain.mjs, not by eye.
+  if (aff) {
+    // Nearness finds the neighbourhood. Past CAP, being nearer still means only
+    // "more of the same", and the tags know better which of those you would like.
+    const past = Math.max(0, aff.value - CAP);
+    const v = NEAR * (aff.value - (tagged ? 0.85 * past * ctx.tagModel.contrast : 0));
+    const names = aff.near.filter(x => x.sim > 0.45 && x.loved).slice(0, 2).map(x => x.show.name);
+    terms.push(term('close to what you love', v,
+      v > 0 && names.length ? `people who love ${names.join(' and ')} tend to love this`
+        : v < 0 && aff.against ? `close to ${aff.against.show.name}, which you passed on` : null));
+    // Among equally good matches, the one a lot of people have finished is the
+    // safer evening. Log scale, so a million viewers is not a thousand times a
+    // thousand. No sentence: "it is famous" is not a reason to give anyone.
+    terms.push(term('well known', 1.5 * (Math.log10((ratingOf(show)?.votes ?? 0) + 30) - 1.5), null));
+  }
+
+  // 1b2. What it is like, against what you turn out to like. lib/tags.js.
+  if (tagged) terms.push(term('your kind of show', TAGW * ctx.tagModel.contrast * tagged.lift * (tagged.sure ? 1 : 0.5), sayTags(tagged)));
+
+  // 1c. The same maker, known offline and at once for every show on the map.
+  const maker = ctx.makers && factsOf(show)?.makers.find(m => ctx.makers.has(m));
+  if (maker && !ctx.kinship?.get(show.tvmazeId)) {
+    const from = ctx.makers.get(maker).filter(n => n !== show.name);
+    if (from.length) terms.push(term('made by', 4, `from ${maker}, who made ${from.slice(0, 2).join(' and ')}`));
   }
 
   // 2. Kinship — the people behind what you finished made this too.
@@ -225,6 +307,10 @@ export function scoreCandidate(show, ctx) {
     const holds = shape?.notes.find(n => n.kind === 'stays-good');
     if (falls) { terms.push(term('falls off', -2, falls.text)); warnings.push(falls.text); }
     if (holds) terms.push(term('holds up', 1.5, holds.text));
+  } else {
+    const arc = arcOf(show);
+    if (arc?.kind === 'falls') { terms.push(term('falls off', -3, arc.text)); warnings.push(arc.text); }
+    if (arc?.kind === 'holds') terms.push(term('holds up', 1.5, arc.text));
   }
 
   // 4. Availability — worth a lot, because a show you cannot watch is not a
@@ -239,6 +325,15 @@ export function scoreCandidate(show, ctx) {
       terms.push(term('not on your services', -5, 'not on anything you subscribe to'));
       warnings.push('You cannot stream this on your services.');
     }
+  }
+
+  // 4b. No live availability, so fall back on where the show LIVES. This was
+  //     missing entirely: the app asked which services you pay for and then
+  //     ranked as if it had never asked.
+  if (!avail?.known && ctx.mineIds?.size) {
+    const home = homeOf(show, ctx.mineIds);
+    if (home?.mine) terms.push(term('your services', 4, `${home.usually ? 'usually ' : ''}on ${home.name}`));
+    else if (home) terms.push(term('elsewhere', -6, `at home on ${home.name}, which you do not have`));
   }
 
   // 5. Commitment — priced against what you actually finish.
@@ -276,7 +371,7 @@ export function scoreCandidate(show, ctx) {
 
   // 7. Fatigue — you have scrolled past this recently.
   if (ctx.seen?.[show.key] && Date.now() - ctx.seen[show.key] < 86400000) {
-    terms.push(term('seen recently', -3.5, 'you scrolled past this today'));
+    terms.push(term('seen recently', aff ? -8 : -3.5, 'you scrolled past this today'));
   }
 
   // 7b. Recency.
@@ -297,7 +392,7 @@ export function scoreCandidate(show, ctx) {
   //     this they would have ridden the recency bonus straight to the top.
   const age = ageOf(show, ctx.now);
   if (age?.unaired) {
-    terms.push(term('not out yet', -7,
+    terms.push(term('not out yet', aff ? -40 : -7,
       age.exact ? `it does not premiere until ${whenItLands(age.date)}`
                 : `it has not aired yet`));
     warnings.push(age.exact
@@ -357,7 +452,7 @@ export function scoreCandidate(show, ctx) {
 
 /** One sentence, built from the terms that actually moved the number. */
 function headline(terms) {
-  const positive = terms.filter(t => t.value > 0.5 && t.why);
+  const positive = terms.filter(t => t.value > 0.5 && t.why).sort((a, b) => b.value - a.value);
   if (!positive.length) return null;
   const lead = positive[0].why;
   const second = positive[1]?.why;
@@ -412,7 +507,7 @@ export function rankCatalogue(candidates, ctx, { curated = 400, exploreEvery = 7
   // nothing to say about — the honest definition of "a stretch".
   const unknown = tail
     .filter(s =>
-      !s.terms.some(t => t.name === 'taste') &&
+      !s.terms.some(t => (t.name === 'taste' || t.name === 'close to what you love' || t.name === 'your kind of show') && t.value > 1.5) &&
       (s.show.rating ?? 0) >= 7.6 &&
       // Popular enough that the rating means something — see the shrinkage
       // note above. Without this the stretch slot offered a Russian cartoon.
@@ -465,7 +560,8 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
     if (ctx.notForMe?.[show.key]) continue;
     const per = people.map(p => ({
       person: p,
-      s: scoreCandidate(show, { ...ctx, taste: p.taste, kinship: p.kinship, appetite: p.appetite }),
+      s: scoreCandidate(show, { ...ctx, taste: p.taste, kinship: p.kinship,
+                                appetite: p.appetite, affinity: p.affinity, makers: p.makers, tagModel: p.tagModel }),
     }));
     if (per.some(x => x.s.excluded)) continue;   // one of you has finished it
     const scores = per.map(x => x.s.total);
@@ -502,7 +598,9 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
      * The minimum, so it is only positive when it is true of both of you, and
      * so one person's enthusiasm cannot buy the other's indifference.
      */
-    const leanEach = per.map(x => x.s.terms.find(t => t.name === 'taste')?.value ?? 0);
+    const leanEach = per.map(x => x.s.terms
+      .filter(t => t.name === 'taste' || t.name === 'close to what you love')
+      .reduce((n, t) => n + t.value, 0));
     const bothLean = Math.min(...leanEach);
 
     scored.push({

@@ -3,6 +3,7 @@ import { RefreshCw, AlertCircle, Loader2, Tv } from 'lucide-react';
 import { ago } from '../lib/api.js';
 import { useStore } from '../lib/store.js';
 import { buildShowMatcher } from '../lib/newsmatch.js';
+import TrailerDrops from '../components/TrailerDrops.jsx';
 
 /**
  * News, merged from thirteen feeds. Seven of them are queer publications.
@@ -72,7 +73,7 @@ export default function NewsScreen({ catalogue = [], onOpen }) {
    * tagged "mine", of which there are none, so the list emptied and coming
    * back to Everything refetched all thirteen feeds for no reason.
    */
-  const fetchTag = filter === 'mine' ? 'all' : filter;
+  const fetchTag = filter === 'mine' || filter === 'trailers' ? 'all' : filter;
   useEffect(() => { load(fetchTag); }, [load, fetchTag]);
 
   const down = (data?.sources || []).filter(s => !s.ok);
@@ -90,14 +91,15 @@ export default function NewsScreen({ catalogue = [], onOpen }) {
             </p>
           )}
         </div>
-        <button type="button" onClick={() => load(filter)}
+        <button type="button" onClick={() => load(fetchTag)}
                 className="tap rounded-full border border-white/12" aria-label="Refresh news">
           <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
         </button>
       </header>
 
       <div className="mb-3 flex gap-2 overflow-x-auto pb-1">
-        {[['all', 'Everything'], ['mine', 'Your shows'], ['queer', 'Queer press'], ['tv', 'Trades']]
+        {[['all', 'Everything'], ['trailers', 'New trailers'],
+          ['mine', 'Your shows'], ['queer', 'Queer press'], ['tv', 'Trades']]
           .map(([id, label]) => (
           <button key={id} type="button" onClick={() => setFilter(id)}
             className={`tap shrink-0 rounded-full border px-4 text-[13px] transition
@@ -111,6 +113,7 @@ export default function NewsScreen({ catalogue = [], onOpen }) {
         ))}
       </div>
 
+      {filter === 'trailers' ? <TrailerDrops catalogue={catalogue} mineKeys={mineKeys} onOpen={onOpen} /> : <>
       {filter === 'mine' && !loading && aboutYours.length === 0 && (
         <p className="mb-3 rounded-xl border border-white/10 bg-white/[.03] p-3
                       text-[12.5px] leading-snug text-haze-300">
@@ -185,6 +188,7 @@ export default function NewsScreen({ catalogue = [], onOpen }) {
           Sources: {data.sources.map(s => s.name).join(', ')}.
         </p>
       )}
+      </>}
     </div>
   );
 }

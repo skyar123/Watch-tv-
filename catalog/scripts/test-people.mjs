@@ -40,18 +40,21 @@ await page.waitForTimeout(1600);
 check('the sheet opened', await page.locator('[role="dialog"], .sheet').count() > 0);
 
 console.log('the trailer is one obvious tap away');
-const trailer = page.locator('a[href*="youtube.com"]').first();
-check('a YouTube button is on the sheet', await trailer.count() > 0);
-const href = await trailer.getAttribute('href');
-const text = (await trailer.innerText()).replace(/\s+/g, ' ').trim();
-check('it opens a watch page or a search, and says which',
-      /youtube\.com\/(watch\?v=|results\?search_query=)/.test(href),
-      `"${text}"`);
-check('and it opens in a new tab rather than leaving the app',
-      (await trailer.getAttribute('target')) === '_blank');
+// It plays in the sheet when one was found, and is a labelled search when not.
+const player = page.getByRole('button', { name: /^Play the trailer/ });
+const search = page.getByRole('link', { name: /Find the trailer on YouTube/ });
+await player.or(search).first().waitFor({ timeout: 20000 });
+const trailer = await player.count() ? player : search;
 const tbox = await trailer.boundingBox();
 check('it is a real button, not a footnote', tbox.height >= 44 && tbox.width > 200,
       `${Math.round(tbox.width)}x${Math.round(tbox.height)}`);
+if (await player.count()) {
+  await player.click();
+  const src = await page.locator('iframe[src*="youtube-nocookie.com/embed/"]').getAttribute('src');
+  check('and it plays here rather than leaving the app', /embed\/[\w-]{11}\?/.test(src), src.split('?')[0]);
+} else {
+  check('and says it is a search', /results\?search_query=/.test(await search.getAttribute('href')));
+}
 
 console.log('who made it');
 await page.locator('button', { hasText: /^People$/ }).first().click();

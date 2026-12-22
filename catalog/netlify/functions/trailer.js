@@ -27,9 +27,7 @@
  * terms require; this only resolves which video to hand that player.
  */
 import { getStore } from '@netlify/blobs';
-
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
-           '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+import { searchYouTube, UA } from '../lib/youtube.js';
 
 const CACHE_MS = 1000 * 60 * 60 * 24 * 30;   // a trailer does not change
 const MISS_MS  = 1000 * 60 * 60 * 24 * 3;    // retry a miss sooner than a hit
@@ -138,38 +136,6 @@ function scoreCandidate(row, showName, year) {
   return { score, why };
 }
 
-async function youtubeSearch(query) {
-  // sp=EgIQAQ%3D%3D filters to videos only, which drops channels and playlists.
-  const url = 'https://www.youtube.com/results?search_query=' +
-              encodeURIComponent(query) + '&sp=EgIQAQ%253D%253D';
-  const res = await fetch(url, {
-    redirect: 'manual',
-    headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
-    signal: AbortSignal.timeout(12000),
-  });
-  // A redirect here is the consent/rate-limit wall, not a real answer.
-  if (res.status >= 300 && res.status < 400) throw new Error('youtube_rate_limited');
-  if (!res.ok) throw new Error(`youtube_http_${res.status}`);
-
-  const body = await res.text();
-  const rows = [];
-  const re = /"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"(.*?)"\}\].*?"ownerText":\{"runs":\[\{"text":"(.*?)"/gs;
-  let m;
-  while ((m = re.exec(body)) && rows.length < 20) {
-    const near = body.slice(m.index, m.index + 3000);
-    const d = near.match(/"lengthText":\{"accessibility".*?"simpleText":"([\d:]+)"/);
-    try {
-      rows.push({
-        id: m[1],
-        title: JSON.parse('"' + m[2] + '"'),
-        channel: JSON.parse('"' + m[3] + '"'),
-        duration: d ? d[1] : null,
-      });
-    } catch { /* an unescapable title; skip it rather than fail the search */ }
-  }
-  return rows;
-}
-
 /** oEmbed answers 200 only for a public, embeddable video. No key needed. */
 async function isEmbeddable(id) {
   try {
@@ -205,7 +171,7 @@ async function fromYouTube(name, year) {
 
   for (const q of queries) {
     let rows;
-    try { rows = await youtubeSearch(q); }
+    try { rows = await searchYouTube(q); }
     catch (e) {
       if (e.message === 'youtube_rate_limited') throw e;   // do not cache a wall
       continue;

@@ -17,8 +17,9 @@
  * looks live is not.
  */
 // Bumped whenever the worker's own rules change, which drops every cache it
-// used to own. v3 adds the content-addressed catalogue and the manifest.
-const VERSION    = 'v3';
+// used to own. v3 adds the content-addressed catalogue and the manifest, v4 the map
+// of television.
+const VERSION    = 'v4';
 const ASSETS     = `tonight-assets-${VERSION}`;
 const API        = `tonight-api-${VERSION}`;
 const API_TIMEOUT_MS = 3500;   // fall back to cache after this, not never
@@ -184,7 +185,7 @@ self.addEventListener('fetch', e => {
    * which index is current. Network-first with a cache fallback, the same rule
    * the API uses and for the same reason.
    */
-  if (url.pathname === '/catalogue-manifest.json') {
+  if (url.pathname === '/catalogue-manifest.json' || url.pathname === '/brain-manifest.json') {
     e.respondWith(networkFirst(request));
     return;
   }
@@ -192,7 +193,7 @@ self.addEventListener('fetch', e => {
   // A content-addressed index can be cached for ever: the name changes when
   // the bytes do. The unhashed paths are kept for older clients and still get
   // the day-long rule, which is what pinned a phone to a 32k catalogue.
-  if (/^\/catalogue(-core)?\.[0-9a-f]{10}\.json$/.test(url.pathname)) {
+  if (/^\/(catalogue(-core)?|brain(-facts)?|tags)\.[0-9a-f]{10}\.(json|bin)$/.test(url.pathname)) {
     e.respondWith(cacheFirst(request));
     return;
   }

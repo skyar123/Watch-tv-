@@ -42,5 +42,21 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# Named by their contents, so a copy can never be the wrong copy.
+[[headers]]
+  for = "/brain.*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/tags.*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/brain-facts.*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
 # availability-snapshot declares its own schedule in the function file, the way
 # Functions v2 wants it. Nothing to configure here.

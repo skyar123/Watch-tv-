@@ -15,6 +15,9 @@
  * whole object is what syncs between the two phones.
  */
 import { useSyncExternalStore } from 'react';
+import { mergeProfile, mergeTombstones } from './merge.js';
+
+export { mergeProfile };
 
 const KEY = 'tonight:v2';
 const LEGACY_KEY = 'tonight:v1';
@@ -58,10 +61,14 @@ const emptyProfile = (name, emoji) => ({
   saved: {},        // showKey -> { addedAt, name, poster }
   watched: {},      // showKey -> { [episodeId]: watchedAt }
   notForMe: {},     // showKey -> hiddenAt
+  rated: {},        // showKey -> { v: 'loved'|'fine'|'meh', addedAt }
+  unseen: {},       // showKey -> when they said they had not seen it
+  guesses: [],      // [{ at, hit }] how often the app called a rating first
   seen: {},         // showKey -> lastSeenInFeedAt
   providerLog: {},  // showKey -> [{ at, names[] }]
   moodLog: [],
   taste: { likes: {}, dislikes: {}, explicit: {} },   // see lib/taste.js
+  tonight: null,     // what was decided, so tomorrow can ask how it went
   lastAction: null,  // the most recent swipe, so it can be undone
   // Keys deliberately removed, with when. Travels with the profile so the
   // other phone does not helpfully send a deleted save back. See mergeProfile.
@@ -84,6 +91,8 @@ const EMPTY = {
   // everything. Shared rather than per-profile, because it is a view of the
   // catalogue and not a fact about a person.
   serviceFilter: null,
+  /** Which tab the app opens on: 'tonight' to decide, 'feed' to browse. */
+  startTab: 'tonight',
   /** Has this phone been asked who is holding it? Per device, never synced. */
   introSeen: false,
   /** A collection id from lib/collections.js, or null. Not persisted across
@@ -181,6 +190,7 @@ export function view(s = state) {
       household: s.household,
       hideUnavailable: s.hideUnavailable,
       feedView: s.feedView || 'feed',
+      startTab: s.startTab || 'tonight',
       serviceFilter: s.serviceFilter ?? null,
       collectionFilter: s.collectionFilter ?? null,
       introSeen: Boolean(s.introSeen),
@@ -199,6 +209,7 @@ export function view(s = state) {
     profiles: s.profiles,
     household: s.household,
     hideUnavailable: s.hideUnavailable,
+    startTab: s.startTab || 'tonight',
     feedView: s.feedView || 'feed',
     serviceFilter: s.serviceFilter ?? null,
     collectionFilter: s.collectionFilter ?? null,
@@ -238,80 +249,6 @@ export function useStore() {
 
 // ───────────────────────────────────────────────────────────────── mutations
 /**
- * Merge two copies of one profile, key by key.
- *
- * WHY THIS IS NOT LAST-WRITE-WINS ANY MORE.
- *
- * It was, on the reasoning that each profile is edited on one phone. That is
- * true of Skylar's profile and Anja's profile and completely false of Together,
- * which is the whole point of Together: it is the list both of them add to. So
- * the case the app exists for was the one case the merge got wrong. If Skylar
- * saved The Bear to Together and Anja saved Heartstopper a minute later, the
- * next sync kept whichever profile had the newer `updatedAt` and the other
- * save was gone, silently, with no way to notice or undo.
- *
- * Saved shows, watched episodes, hidden shows and seen timestamps are all maps
- * keyed by show, so they merge per key and nothing is lost by adding.
- *
- * REMOVALS ARE THE HARD PART, and they need tombstones. A plain key union
- * cannot tell "Anja has not seen this save yet" from "Skylar deleted it", so
- * every unsave would come back from the other phone on the next sync, which is
- * its own kind of maddening. So an explicit removal writes the key and the time
- * into `gone`, that travels with the profile, and a removal beats an entry
- * older than it. Tombstones are capped and expire, because they are only needed
- * until both phones have seen them.
- */
-const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const TOMBSTONE_CAP = 400;
-
-/** When did this entry happen? Every map here stores a time in some shape. */
-const entryTime = (v) => {
-  if (typeof v === 'number') return v;                       // notForMe, seen
-  if (v && typeof v === 'object') {
-    if (typeof v.addedAt === 'number') return v.addedAt;     // saved
-    const times = Object.values(v).filter(x => typeof x === 'number');
-    if (times.length) return Math.max(...times);             // watched: { epId: at }
-  }
-  return 0;
-};
-
-function mergeMapField(mine, theirs, gone) {
-  const out = { ...(mine || {}) };
-  let changed = false;
-  for (const [k, v] of Object.entries(theirs || {})) {
-    const mineHas = Object.prototype.hasOwnProperty.call(out, k);
-    // A watched map is itself per-episode, so union it rather than pick one.
-    if (mineHas && v && typeof v === 'object' && typeof v.addedAt !== 'number'
-        && out[k] && typeof out[k] === 'object') {
-      const before = Object.keys(out[k]).length;
-      const union = { ...v, ...out[k] };
-      if (Object.keys(union).length !== before) { out[k] = union; changed = true; }
-      continue;
-    }
-    if (!mineHas || entryTime(v) > entryTime(out[k])) {
-      if (!mineHas || JSON.stringify(out[k]) !== JSON.stringify(v)) changed = true;
-      out[k] = v;
-    }
-  }
-  // Anything a removal outlives goes.
-  for (const [k, at] of Object.entries(gone || {})) {
-    if (Object.prototype.hasOwnProperty.call(out, k) && at > entryTime(out[k])) {
-      delete out[k]; changed = true;
-    }
-  }
-  return changed ? out : (mine || {});
-}
-
-function mergeTombstones(a = {}, b = {}) {
-  const now = Date.now();
-  const all = { ...a };
-  for (const [k, at] of Object.entries(b)) if (!(all[k] >= at)) all[k] = at;
-  const fresh = Object.entries(all).filter(([, at]) => now - at < TOMBSTONE_TTL_MS);
-  if (fresh.length <= TOMBSTONE_CAP) return Object.fromEntries(fresh);
-  return Object.fromEntries(fresh.sort((x, y) => y[1] - x[1]).slice(0, TOMBSTONE_CAP));
-}
-
-/**
  * Mark a key as deliberately removed, so the other phone does not send it back.
  *
  * Every real deletion has to go through this. A key that disappears without a
@@ -323,30 +260,6 @@ function tombstone(profile, ...keys) {
   const gone = { ...(profile.gone || {}) };
   for (const k of keys) if (k) gone[k] = now;
   return mergeTombstones(gone, {});
-}
-
-export function mergeProfile(mine, theirs) {
-  if (!theirs) return mine;
-  const gone = mergeTombstones(mine.gone, theirs.gone);
-  const next = {
-    ...mine,
-    // Scalars follow whoever wrote last: a name or a service list is a single
-    // value and there is nothing to union.
-    ...((theirs.updatedAt || 0) > (mine.updatedAt || 0)
-      ? { name: theirs.name, emoji: theirs.emoji, services: theirs.services }
-      : {}),
-    saved: mergeMapField(mine.saved, theirs.saved, gone),
-    watched: mergeMapField(mine.watched, theirs.watched, gone),
-    notForMe: mergeMapField(mine.notForMe, theirs.notForMe, gone),
-    seen: mergeMapField(mine.seen, theirs.seen, gone),
-    gone,
-    updatedAt: Math.max(mine.updatedAt || 0, theirs.updatedAt || 0),
-  };
-  // Nothing actually moved: say so, so the sync can report honestly.
-  const same = ['saved', 'watched', 'notForMe', 'seen'].every(k => next[k] === mine[k]) &&
-    JSON.stringify(gone) === JSON.stringify(mine.gone || {}) &&
-    next.updatedAt === (mine.updatedAt || 0);
-  return same ? mine : next;
 }
 
 export const actions = {
@@ -407,7 +320,15 @@ export const actions = {
     const p = state.profiles[id];
     const last = p.lastAction;
     if (!last) return null;
-    if (last.kind === 'save') {
+    if (last.kind === 'seen' || last.kind === 'loved') {
+      // These write a watched record and sometimes a save. The old undo only
+      // knew hides, so undoing "Seen it" said it worked and changed nothing.
+      const watched = { ...p.watched }, saved = { ...p.saved };
+      if (last.wasWatched) watched[last.key] = last.wasWatched; else delete watched[last.key];
+      if (last.wasSaved) saved[last.key] = last.wasSaved; else delete saved[last.key];
+      patchProfile(id, { watched, saved, lastAction: null,
+        gone: last.wasWatched || last.wasSaved ? p.gone : tombstone(p, last.key) });
+    } else if (last.kind === 'save') {
       const saved = { ...p.saved };
       delete saved[last.key];
       patchProfile(id, { saved, lastAction: null });
@@ -456,7 +377,8 @@ export const actions = {
     }
     patchProfile(id, { watched, saved, gone: graves,
       lastAction: on
-        ? { kind: loved ? 'loved' : 'seen', key: show.key, name: show.name, at: Date.now() }
+        ? { kind: loved ? 'loved' : 'seen', key: show.key, name: show.name, at: Date.now(),
+            wasWatched: p.watched[show.key], wasSaved: p.saved[show.key] }
         : p.lastAction });
   },
 
@@ -514,6 +436,91 @@ export const actions = {
   setServices(list) { patchProfile(state.active, { services: list }); },
   setHideUnavailable(v) { commit({ ...state, hideUnavailable: Boolean(v) }); },
   setFeedView(v) { commit({ ...state, feedView: v === 'grid' ? 'grid' : 'feed' }); },
+  setStartTab(v) { commit({ ...state, startTab: v === 'feed' ? 'feed' : 'tonight' }); },
+
+  /** Decided. Kept until you say how it was, which is the best lesson there is. */
+  decideOn(show) {
+    patchProfile(state.active, { tonight: {
+      key: show.key, name: show.name, poster: show.poster, at: Date.now() } });
+  },
+  /**
+   * An honest rating, in three words. "Loved" and "fine" also count as seen;
+   * "meh" is a real opinion, so it is kept apart from swiping a poster away.
+   */
+  rate(id, show, v, { hit = null, at = Date.now() } = {}) {
+    const p = state.profiles[id];
+    if (!p) return;
+    const saved = { ...p.saved }, notForMe = { ...p.notForMe }, unseen = { ...p.unseen };
+    delete notForMe[show.key]; delete unseen[show.key];
+    if (v === 'loved') saved[show.key] = { addedAt: at, name: show.name, poster: show.poster, loved: true };
+    else delete saved[show.key];
+    const gone = { ...(p.gone || {}) };
+    // Changing your mind has to beat the other phone's copy of the old answer.
+    if (p.saved[show.key] || p.notForMe[show.key]) gone[show.key] = at - 1;
+    commit({ ...state, profiles: { ...state.profiles, [id]: { ...p, saved, notForMe, unseen, gone,
+      watched: { ...p.watched, [show.key]: { ...(p.watched[show.key] || {}), __all: at } },
+      rated: { ...p.rated, [show.key]: { v, addedAt: at } },
+      guesses: hit === null ? p.guesses || [] : [...(p.guesses || []), { at, hit }].slice(-200),
+      updatedAt: Date.now() } } });
+  },
+  /** Put one profile's answer to one show back exactly as it was. */
+  restoreProfile(id, before) {
+    commit({ ...state, profiles: { ...state.profiles, [id]: { ...before, updatedAt: Date.now() } } });
+  },
+  notSeen(id, show, { want = false } = {}) {
+    const p = state.profiles[id];
+    if (!p) return;
+    commit({ ...state, profiles: { ...state.profiles, [id]: { ...p,
+      unseen: { ...p.unseen, [show.key]: Date.now() },
+      saved: want ? { ...p.saved, [show.key]: { addedAt: Date.now(), name: show.name, poster: show.poster } } : p.saved,
+      updatedAt: Date.now() } } });
+  },
+  /** Louder or quieter for one tag, by hand. */
+  nudgeTag(id, tag, by) {
+    const p = state.profiles[id];
+    const tags = { ...(p.taste?.tags || {}) };
+    tags[tag] = Math.round(Math.max(-1, Math.min(1, (tags[tag] || 0) + by)) * 100) / 100;
+    commit({ ...state, profiles: { ...state.profiles, [id]: { ...p, taste: { ...p.taste, tags }, updatedAt: Date.now() } } });
+  },
+  /**
+   * Write an imported taste into one or more profiles. Anything already said on
+   * this phone wins: the import is a starting point, not a correction.
+   */
+  importTaste(who, t, showsById) {
+    const profiles = { ...state.profiles };
+    for (const id of who) {
+      const p = profiles[id];
+      if (!p) continue;
+      const n = { ...p, saved: { ...p.saved }, watched: { ...p.watched }, rated: { ...p.rated },
+                  services: t.s.length ? t.s : p.services,
+                  taste: { ...p.taste, tags: { ...t.n, ...(p.taste?.tags || {}) }, englishOnly: t.en } };
+      const known = k => p.rated?.[k] || p.saved?.[k]?.loved || p.notForMe?.[k];
+      for (const [list, v] of [[t.l, 'loved'], [t.f, 'fine'], [t.m, 'meh']]) {
+        for (const i of list) {
+          const s = showsById.get(i);
+          if (!s || known(s.key)) continue;
+          n.rated[s.key] = { v, addedAt: t.at };
+          n.watched[s.key] = { ...(n.watched[s.key] || {}), __all: t.at };
+          if (v === 'loved') n.saved[s.key] = { addedAt: t.at, name: s.name, poster: s.poster, loved: true };
+        }
+      }
+      for (const i of t.w) {
+        const s = showsById.get(i);
+        if (s && !n.saved[s.key] && !known(s.key)) n.saved[s.key] = { addedAt: t.at, name: s.name, poster: s.poster };
+      }
+      profiles[id] = { ...n, updatedAt: Date.now() };
+    }
+    commit({ ...state, profiles });
+  },
+
+  /** Loved what you have seen of it, without claiming to have finished it. */
+  loveSoFar(show) {
+    const id = state.active;
+    const p = state.profiles[id];
+    patchProfile(id, { saved: { ...p.saved,
+      [show.key]: { addedAt: Date.now(), name: show.name, poster: show.poster, loved: true } } });
+  },
+  clearTonight() { patchProfile(state.active, { tonight: null }); },
   setServiceFilter(id) { commit({ ...state, serviceFilter: id || null }); },
   setCollectionFilter(id) { commit({ ...state, collectionFilter: id || null }); },
   markIntroSeen() { commit({ ...state, introSeen: true }); },

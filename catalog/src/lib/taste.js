@@ -259,11 +259,21 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
     // it is worth more than a save or a swipe.
     claim(key, show, meta?.loved ? 'loved' : meta?.viaSwipe ? 'liked' : 'saved', meta?.addedAt);
   }
+  // Watched it and it was meh: a clearer no than swiping a poster away.
+  for (const [key, r] of Object.entries(profileView.rated || {})) {
+    const show = showsByKey.get(key);
+    if (show && r?.v === 'meh') claim(key, show, 'hidden', r.addedAt);
+  }
   for (const [key, at] of Object.entries(profileView.notForMe || {})) {
     const show = showsByKey.get(key);
     if (show) claim(key, show, 'hidden', typeof at === 'number' ? at : null);
   }
   for (const signal of strongest.values()) record(signal);
+
+  // The same opinions, one per show, for lib/brain.js to measure distance from.
+  const signals = [...strongest.values()].map(({ show, signal, at }) => ({
+    show, w: (signal === 'hidden' ? -1 : 1) * SIGNAL[signal] * Math.max(0.35, recency(at, now)),
+  }));
 
   const weights = {};
   const seen = new Set([...likeF.keys(), ...hideF.keys()]);
@@ -302,7 +312,7 @@ export function buildTaste(profileView, showsByKey, now = Date.now()) {
   const sampleSize = counts.loved + counts.finished + counts.saved + counts.liked +
                      counts.started + counts.hidden;
   return {
-    weights, evidence, against, counts, sampleSize,
+    weights, evidence, against, counts, sampleSize, signals,
     // How many shows each feature was actually seen on. The weights already
     // discount a single sighting, but some callers need to make a stronger
     // claim than a personal lean and have to be able to ask.
