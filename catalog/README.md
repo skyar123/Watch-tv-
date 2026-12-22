@@ -70,8 +70,8 @@ Three things, each measured, and each checked against ratings it had not seen.
 **The rating round** (`src/lib/learn.js`) asks about shows you have probably seen and it is unsure of, guesses before
 you answer, and keeps score. "What it knows" lists every weight, what it rests on, and buttons to overrule it.
 
-**A private taste link.** `/#taste=...` carries ratings into a phone. The part after `#` is never sent to a server,
-and nothing personal is in this repository. Settings, Import takes a taste file too.
+**A private taste link.** `/#taste=...` carries ratings into a phone. The part after `#` is never sent to a server
+and nothing personal is in this repository. Once loaded, household sync then keeps a copy in this site's own storage, behind the household code. Settings, Import takes a taste file too.
 
 **YouTube.** Trailers, spoiler-light reviews and new trailers from 18 channels work with no key. Set
 `YOUTUBE_API_KEY` on the site and the new trailers come from the official API instead.

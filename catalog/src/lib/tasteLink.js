@@ -1,7 +1,8 @@
 /**
  * A taste, carried in a link.
  *
- * Ratings are somebody's, so they are not in this code and not on the server.
+ * Ratings are somebody's, so they are not in this code. (Once loaded, household
+ * sync stores them with everything else, behind the household code.)
  * They travel after the # in the address, which browsers never send anywhere,
  * and are written into this phone when you say so.
  *
