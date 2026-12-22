@@ -136,15 +136,16 @@ console.log('\nin the app');
 // Derived, not hardcoded: this assertion said "/ 32," and silently went stale
 // the moment the catalogue grew, reporting a failure that was really the
 // catalogue doing what it was asked to do.
-const counter = await page.locator('span', { hasText: /^\s*1 \/ [\d,]+/ }).first()
+// The feed is a short list; the grid is where all of it lives.
+await page.locator('button[aria-label="Switch to the grid"]').click();
+await page.waitForTimeout(900);
+const counter = await page.locator('span', { hasText: /^\s*[\d,]+ shows/ }).first()
   .innerText().catch(() => '');
-const shown = Number((counter.match(/1 \/ ([\d,]+)/)?.[1] || '0').replace(/,/g, ''));
-check('the feed counter shows the whole catalogue',
+const shown = Number((counter.match(/([\d,]+) shows/)?.[1] || '0').replace(/,/g, ''));
+check('the grid counter shows the whole catalogue',
       Math.abs(shown - catalogue.length) <= 2,
       `counter says ${shown.toLocaleString()}, catalogue is ${catalogue.length.toLocaleString()}`);
 
-await page.locator('button[aria-label="Switch to the grid"]').click();
-await page.waitForTimeout(900);
 
 const chips = await page.locator('div[aria-label="Filter by service"] button').count();
 check('the service chips are there', chips > 20, `${chips} chips`);

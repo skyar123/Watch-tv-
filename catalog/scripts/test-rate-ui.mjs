@@ -12,7 +12,7 @@ page.on('pageerror', e => errors.push(e.message)); page.on('request', r => sent.
 await installLiveApiShim(page);
 const code = encode({ l: [530, 526], f: [49, 80], m: [169, 82, 161], w: [174], s: ['Hulu', 'Netflix'], n: { warm: 0.15 }, en: true, at: 1.7e12 });
 await page.goto(`${BASE}/#taste=${code}`);
-await page.getByText('This phone is Skylar').click();
+await page.getByText('Just Skylar').click();
 await page.getByText('7 ratings and 1 show you want to watch').waitFor();
 const store = () => page.evaluate(() => JSON.parse(localStorage.getItem('tonight:v2')));
 check('nothing is written before you say so', Object.keys((await store()).profiles.p1.rated || {}).length === 0);

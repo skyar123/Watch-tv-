@@ -247,6 +247,19 @@ that bug hid the app's own "TMDB key not set" behind a generic network error.
 
 ### The feed
 
+**For you.** The feed is up to 150 shows, not the catalogue in order (`src/lib/foryou.js`):
+only services you pay for, already out, well liked or hand picked, and spread out
+so similar shows do not run together. It opens on both of you. Rating a card
+re-orders what comes later and never what is on screen. The grid still holds everything.
+
+**Hand picks.** `scripts/brain/picks.txt` has a line and a strength for 173 shows,
+baked by `picks.mjs`. The strength is only a nudge: larger values made held-out
+viewers' results worse, which `eval-brain.mjs --picks a,b,c` will show you.
+
+**Where a show is** is worked out from who made it ("On Netflix") or where its
+channel usually streams ("Usually on Hulu"). A `TMDB_API_KEY` replaces that with live listings.
+
+
 Full-screen scroll-snap (`y mandatory` + `scroll-snap-stop: always`, verified to
 land exactly on card boundaries). The active card is computed from the scroll
 offset rather than observed, because scroll-snap makes the index exact

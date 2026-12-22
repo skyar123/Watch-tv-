@@ -133,7 +133,7 @@ export async function skipFirstRun(page, { profile = 'p1', startTab = 'feed' } =
       const raw = localStorage.getItem('tonight:v2');
       const s = raw ? JSON.parse(raw) : {};
       localStorage.setItem('tonight:v2',
-        JSON.stringify({ ...s, active: s.active || active, introSeen: true, startTab }));
+        JSON.stringify({ ...s, active: s.active || active, introSeen: true, pairFirst: true, startTab }));
     } catch { /* a locked-down storage is the test's problem, not this helper's */ }
   }, { active: profile, startTab });
 }

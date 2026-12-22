@@ -33,7 +33,9 @@ export default function UndoToast() {
   const left = WINDOW_MS - (now - last.at);
   if (left <= 0) return null;
 
-  const liked = last.kind === 'save';
+  const liked = last.kind === 'save' || last.v === 'loved';
+  const word = last.kind === 'save' ? 'Saved' : last.kind === 'hide' ? 'Hidden'
+    : { loved: 'Loved', fine: 'Fine', meh: 'Meh' }[last.v] || 'Seen';
   return (
     <div
       className="pointer-events-none fixed inset-x-0 z-40 flex justify-center px-safe"
@@ -45,7 +47,7 @@ export default function UndoToast() {
           {liked ? <Heart size={13} fill="currentColor" /> : <X size={13} />}
         </span>
         <span className="min-w-0 truncate text-[12.5px] text-haze-200">
-          {liked ? 'Saved' : 'Hidden'} <span className="text-white">{last.name}</span>
+          {word} <span className="text-white">{last.name}</span>
         </span>
         <button
           type="button"

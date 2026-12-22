@@ -26,6 +26,8 @@
  * does not have, and inventing it would be exactly the lie this app is built
  * to avoid.
  */
+import { pickOf } from './picks.js';
+
 
 /**
  * id, display name, the colour of the chip, and every spelling that counts.
@@ -199,6 +201,7 @@ export function countByService(shows, { min = 12, mine = [] } = {}) {
  * a Hulu subscriber nothing. These are the standing homes, and a home is not a
  * promise: it is always worded "usually on", never "on".
  */
+const ALIAS = { Netflix: 'netflix', Hulu: 'hulu', HBO: 'hbo', 'Prime Video': 'prime' };
 const USUALLY = { fx: 'hulu', abc: 'hulu', fox: 'hulu', nbc: 'peacock', cbs: 'paramount',
                   showtime: 'paramount', adultswim: 'hbo' };
 
@@ -211,6 +214,9 @@ const USUALLY = { fx: 'hulu', abc: 'hulu', fox: 'hulu', nbc: 'peacock', cbs: 'pa
  */
 export function homeOf(show, mineIds) {
   const s = serviceOf(show);
+  // A show made for one channel and streamed on another, where I know which.
+  const known = SERVICES.find(x => x.name === pickOf(show)?.on || x.id === ALIAS[pickOf(show)?.on]);
+  if (known) return { id: known.id, name: known.name, mine: Boolean(mineIds?.has(known.id)), usually: true };
   if (!s) return null;
   if (s.tier === 'streamer') {
     if (mineIds?.has(s.id)) return { id: s.id, name: s.name, mine: true, usually: false };

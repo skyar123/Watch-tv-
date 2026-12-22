@@ -95,6 +95,8 @@ const EMPTY = {
   startTab: 'tonight',
   /** Has this phone been asked who is holding it? Per device, never synced. */
   introSeen: false,
+  /** Both of you is where the app opens. Set once, so choosing one person sticks. */
+  pairFirst: true,
   /** A collection id from lib/collections.js, or null. Not persisted across
       sessions on purpose: buzz is about right now, and reopening the app a
       week later into a stale one would be worse than opening into the feed. */
@@ -138,6 +140,7 @@ function load() {
       // Merge against EMPTY so a profile added in a later version appears.
       return {
         ...EMPTY, ...parsed,
+        ...(parsed.pairFirst ? {} : { active: TOGETHER, pairFirst: true }),
         profiles: { ...EMPTY.profiles, ...(parsed.profiles || {}) },
       };
     }
@@ -262,6 +265,31 @@ function tombstone(profile, ...keys) {
   return mergeTombstones(gone, {});
 }
 
+/**
+ * Everything known about one person: what they said alone, and what the two of
+ * you said together. A show you both rated from the sofa teaches both of you.
+ */
+export function mind(p, s = state) {
+  const t = s.profiles[TOGETHER];
+  if (!p || !t || p === t) return p;
+  const over = k => ({ ...(t[k] || {}), ...(p[k] || {}) });
+  return { ...p, saved: over('saved'), watched: over('watched'), rated: over('rated'),
+           notForMe: over('notForMe'), unseen: over('unseen') };
+}
+/** Whoever is watching, as one mind: both of you at once in Together. */
+export function minds(s = state) {
+  const ids = s.active === TOGETHER ? ['p1', 'p2'] : [s.active];
+  return ids.map(id => ({ id, ...mind(s.profiles[id], s) }));
+}
+/** The pair as a single rater, for the rating round. */
+export function pairMind(s = state) {
+  const [a, b, t] = ['p1', 'p2', TOGETHER].map(id => s.profiles[id]);
+  const all = k => ({ ...(a[k] || {}), ...(b[k] || {}), ...(t[k] || {}) });
+  return { ...t, saved: all('saved'), watched: all('watched'), rated: all('rated'),
+           notForMe: all('notForMe'), unseen: all('unseen'),
+           taste: { ...t.taste, tags: { ...(a.taste?.tags || {}), ...(b.taste?.tags || {}), ...(t.taste?.tags || {}) } } };
+}
+
 export const actions = {
   switchProfile(id) {
     if (!state.profiles[id]) return;
@@ -320,7 +348,14 @@ export const actions = {
     const p = state.profiles[id];
     const last = p.lastAction;
     if (!last) return null;
-    if (last.kind === 'seen' || last.kind === 'loved') {
+    if (last.kind === 'rated') {
+      const back = {};
+      for (const [k, v] of Object.entries(last.was)) {
+        back[k] = { ...p[k] };
+        if (v === undefined) delete back[k][last.key]; else back[k][last.key] = v;
+      }
+      patchProfile(id, { ...back, lastAction: null, gone: last.was.watched ? p.gone : tombstone(p, last.key) });
+    } else if (last.kind === 'seen' || last.kind === 'loved') {
       // These write a watched record and sometimes a save. The old undo only
       // knew hides, so undoing "Seen it" said it worked and changed nothing.
       const watched = { ...p.watched }, saved = { ...p.saved };
@@ -447,7 +482,7 @@ export const actions = {
    * An honest rating, in three words. "Loved" and "fine" also count as seen;
    * "meh" is a real opinion, so it is kept apart from swiping a poster away.
    */
-  rate(id, show, v, { hit = null, at = Date.now() } = {}) {
+  rate(id, show, v, { hit = null, at = Date.now(), undoable = false } = {}) {
     const p = state.profiles[id];
     if (!p) return;
     const saved = { ...p.saved }, notForMe = { ...p.notForMe }, unseen = { ...p.unseen };
@@ -461,6 +496,8 @@ export const actions = {
       watched: { ...p.watched, [show.key]: { ...(p.watched[show.key] || {}), __all: at } },
       rated: { ...p.rated, [show.key]: { v, addedAt: at } },
       guesses: hit === null ? p.guesses || [] : [...(p.guesses || []), { at, hit }].slice(-200),
+      ...(undoable ? { lastAction: { kind: 'rated', key: show.key, name: show.name, v, at: Date.now(),
+        was: Object.fromEntries(['saved', 'watched', 'rated', 'notForMe', 'unseen'].map(k => [k, p[k]?.[show.key]])) } } : {}),
       updatedAt: Date.now() } } });
   },
   /** Put one profile's answer to one show back exactly as it was. */

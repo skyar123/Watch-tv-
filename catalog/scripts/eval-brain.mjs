@@ -45,6 +45,8 @@ if (brain && existsSync(join(src, 'lib/tags.js'))) {
   tags.useTags(json(`public${json('public/brain-manifest.json').tags}`));
 }
 const tw = opt('--tags', null);
+const pw = process.argv.includes('--picks') && process.argv[process.argv.indexOf('--picks') + 1];
+if (pw) rank.tunePicks([0, ...pw.split(',').map(Number)]);
 if (tw) rank.tuneTags(...tw.split(',').map(Number));
 const onMap = brain ? all.filter(s => brain.hasVector(s)) : null;
 // Same candidates for both, so neither wins by having fewer shows to order.

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Heart, Smile, Frown, EyeOff, Bookmark, Undo2, Minus, Plus } from 'lucide-react';
-import { useStore, actions, getRaw, TOGETHER } from '../lib/store.js';
+import { useStore, actions, getRaw, mind, pairMind, TOGETHER } from '../lib/store.js';
 import { learnTags, ratingsOf, tagsOf, tagScore, LABEL, TAGS } from '../lib/tags.js';
 import { askable, nextToAsk, guess, changes, cutoffs } from '../lib/learn.js';
 
@@ -22,15 +22,18 @@ const BUTTONS = [
 ];
 const list = xs => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
+/** What is known about whoever is rating: one of you, or the pair. */
+const read = who => (who === TOGETHER ? pairMind() : mind(getRaw().profiles[who]));
 const modelOf = p => learnTags(ratingsOf(p), p.taste?.tags);
 
 export default function RateScreen({ catalogue, onClose, onOpen }) {
   const state = useStore();
-  const people = Object.entries(state.profiles).filter(([k]) => k !== TOGETHER);
-  const [who, setWho] = useState(state.profileId === TOGETHER ? 'p1' : state.profileId);
+  const people = [[TOGETHER, { name: 'Both of us', emoji: '🛋️' }],
+    ...Object.entries(state.profiles).filter(([k]) => k !== TOGETHER)];
+  const [who, setWho] = useState(state.profileId);
   const [tab, setTab] = useState('play');
   const [round, setRound] = useState(0);
-  const me = state.profiles[who];
+  const me = useMemo(() => read(who), [state, who]);
   return (
     <div className="px-4 pb-8">
       <div className="flex flex-wrap items-center gap-2 pt-1" role="group" aria-label="Who is rating">
@@ -64,7 +67,7 @@ function Round({ who, me, catalogue, onAgain, onClose, onOpen }) {
   const undo = useRef(null);
 
   const pick = () => {
-    const p = getRaw().profiles[who];
+    const p = read(who);
     const model = modelOf(p);
     const known = ratingsOf(p);
     // A plain "Seen it" is worth asking about; a real rating is not.

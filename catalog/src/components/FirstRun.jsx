@@ -52,14 +52,28 @@ export default function FirstRun({ onDone }) {
     <div className="fixed inset-0 z-50 overflow-y-auto bg-ink-950 px-safe pt-safe">
       <div className="mx-auto flex min-h-full max-w-md flex-col justify-center px-5 py-10">
         <h1 className="text-[30px] font-bold leading-tight tracking-tight">
-          Who has this phone?
+          Who is watching?
         </h1>
         <p className="mt-2 text-[14px] leading-relaxed text-haze-300">
-          You each get your own feed, your own saved list and your own taste. The
-          app only asks this once.
+          Most nights that is both of you. You each still have your own list and your
+          own taste, and what you rate together teaches both.
         </p>
 
         <div className="mt-6 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => pick(TOGETHER)}
+            className="tap flex w-full items-center gap-3 rounded-2xl border border-mint/40
+                       bg-mint/[.08] px-4 py-4 text-left transition active:scale-[.99]"
+          >
+            <Users size={24} className="text-mint" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[17px] font-semibold">Both of us</span>
+              <span className="block text-[12px] text-haze-400">
+                One feed that works for the pair. Switch any time.
+              </span>
+            </span>
+          </button>
           {people.map(p => (
             <button
               key={p.id}
@@ -72,25 +86,11 @@ export default function FirstRun({ onDone }) {
               <span className="min-w-0 flex-1">
                 <span className="block text-[17px] font-semibold">{p.name}</span>
                 <span className="block text-[12px] text-haze-400">
-                  This phone is {p.name}'s
+                  Just {p.name}
                 </span>
               </span>
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => pick(TOGETHER)}
-            className="tap flex w-full items-center gap-3 rounded-2xl border border-white/10
-                       bg-white/[.02] px-4 py-3.5 text-left transition active:scale-[.99]"
-          >
-            <Users size={20} className="text-haze-300" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-medium">Both of us, on the sofa</span>
-              <span className="block text-[12px] text-haze-400">
-                Start in Together. You can switch any time.
-              </span>
-            </span>
-          </button>
         </div>
 
         {/* The honest status of the shared link, either way. */}

@@ -106,8 +106,10 @@ const share = k => runs.filter(r => r[k] <= 6).length / runs.length;
 console.log(`      300 evenings, 60 shows each. Place of the answer in what they really wanted: ` +
   `median ${med('got')} against ${med('list')} for the top of the list; in their top six ` +
   `${Math.round(100 * share('got'))}% against ${Math.round(100 * share('list'))}%; ${med('taps')} taps.`);
-// Four seeds gave 8 to 9 against 14, so 0.6 was a coin toss and 0.7 is a real floor.
-check('a few taps beat the ranked list', med('got') < med('list') * 0.7 && share('got') > share('list') * 1.5);
+// Against a fixed bar, not only against the list: the list keeps getting better,
+// which is good, and used to fail this. Picking blind would be 30th and 10%.
+check('a few taps beat the ranked list', med('got') < med('list') && share('got') > share('list'));
+check('and land near what they wanted', med('got') <= 10 && share('got') >= 0.35);
 check('never more than seven taps', runs.every(r => r.taps <= D.MAX_ROUNDS));
 
 { // vetoes

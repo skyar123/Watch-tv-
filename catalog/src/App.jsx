@@ -24,11 +24,11 @@ import { adoptFromUrl } from './lib/household.js';
 import { buildBaseline } from './lib/taste.js';
 import { buildKinship } from './lib/kinship.js';
 import { loadRepresentation } from './lib/representation.js';
-import { rankCatalogue, rankTogetherCatalogue, appetiteOf, describeCommonGround, makersOf } from './lib/rank.js';
+import { rankCatalogue, rankTogetherCatalogue, scoreCandidate, worthScoring, appetiteOf, describeCommonGround, makersOf } from './lib/rank.js';
 import { REPRESENTATION, ENDINGS, CONTENT } from './data/curated.js';
 import { refresh } from './lib/api.js';
 import { isFinished } from './lib/derive.js';
-import { useStore, providerChanges, getRaw, view, TOGETHER } from './lib/store.js';
+import { useStore, providerChanges, getRaw, view, TOGETHER, minds } from './lib/store.js';
 import { buildTaste } from './lib/taste.js';
 import { installSync } from './lib/sync.js';
 import ProfileBar from './components/ProfileBar.jsx';
@@ -78,7 +78,20 @@ export default function App() {
 
   // The map of which shows are alike. Ranks without it, re-ranks when it lands.
   const [brain, setBrain] = useState(0);
-  useEffect(() => { loadBrain().then(r => setBrain(r.count)); }, []);
+  const [brainIn, setBrainIn] = useState(false);
+  useEffect(() => { loadBrain().then(r => setBrain(r.count)).finally(() => setBrainIn(true)); }, []);
+
+  const [votesIn, setVotesIn] = useState(false);
+  /**
+   * Rank once, when everything that decides the order is here.
+   *
+   * It used to rank on the first piece to arrive and again for each one after,
+   * so the feed dealt itself five different hands in the first few seconds. The
+   * timer is for a phone on a bad signal: something is better than a spinner.
+   */
+  const [late, setLate] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setLate(true), 9000); return () => clearTimeout(t); }, []);
+  const settled = late || (brainIn && votesIn && repReady && poolMeta?.loaded === 'all');
 
   const loadPool = useCallback(async () => {
     setLoading(true);
@@ -98,7 +111,7 @@ export default function App() {
        */
       loadVotes().then(r => {
         if (r.ok) setPoolMeta(m => ({ ...m, votes: r.count }));
-      });
+      }).finally(() => setVotesIn(true));
       // Billed leads, for the Female-led collection. Same deal: a side file
       // that lands when it lands rather than something the feed waits on.
       loadCast().then(r => {
@@ -240,20 +253,14 @@ export default function App() {
   const orderKey = useMemo(() => [
     state.profileId,
     state.isTogether ? 'together' : 'solo',
-    pool.length,
-    showsByKey.size,
-    Object.keys(state.watched).length,
+    pool.length, settled,
+    Object.keys(state.watched).length, Object.keys(state.rated || {}).length,
+    Math.floor(Object.keys(state.notForMe).length / 3),
     JSON.stringify(state.taste?.explicit || {}), englishOnly,
     reshuffle,
-    // Kinship arrives asynchronously and is genuinely new information rather
-    // than something you just told it, so it earns a rebuild. Same for the
-    // representation index.
-    kinship.size,
-    repReady,
-    brain,
     // Which services you pay for decides what you can actually watch.
     (state.services || []).join(','),
-  ].join('|'), [state, pool.length, showsByKey.size, reshuffle, kinship.size, repReady, brain]);
+  ].join('|'), [state, pool.length, reshuffle, settled, englishOnly]);
 
   /**
    * Swipes are deliberately NOT in orderKey.
@@ -277,6 +284,8 @@ export default function App() {
   const pendingLessons = Math.max(0, learnedSince - learnedAtBuild);
 
   const [ranked, setRanked] = useState([]);
+  /** Which person, and which shuffle, the list above was built for. */
+  const [rankedFor, setRankedFor] = useState('');
 
   /**
    * The ranker reads these, but a change to them must not itself rebuild the
@@ -284,14 +293,16 @@ export default function App() {
    * dependency put every swipe straight back into reshuffling the feed by the
    * back door. Refs keep the values current and the rebuild explicit.
    */
+  const split = useRef(null);
   const live = useRef({ taste, kinship, appetite, languages });
   live.current = { taste, kinship, appetite, languages };
 
   useEffect(() => {
-    if (!pool.length) { setRanked([]); return; }
+    if (!pool.length || !settled) return;
     const s = getRaw();
     const v = view(s);
-    const { taste: t, kinship: k, appetite: a, languages: langs } = live.current;
+    const { kinship: k, languages: langs } = live.current;
+    const who = minds(s);
     const shared = {
       seen: v.seen, notForMe: v.notForMe, watched: v.watched,
       hideUnavailable: v.hideUnavailable, languages: langs,
@@ -301,28 +312,51 @@ export default function App() {
       availabilityFor: () => ({ known: false, onMine: [] }),
     };
 
-    if (v.isTogether) {
-      const people = (v.others || []).map(p => {
-        const taste = buildTaste(p, showsByKey);
-        return { id: p.id, name: p.name, taste, kinship: k,
-                 appetite: appetiteOf(p, showsByKey), ...personal(taste, p) };
-      });
-      setRanked(rankTogetherCatalogue(pool, people, shared)
-        .map(r => ({ ...r.show, _why: r.reason, _terms: r.terms, _score: r.total,
-                     _per: Object.fromEntries(r.per.map(x => [x.person.id, x.s.total])),
-                     _warnings: r.warnings, _confidence: r.confidence })));
-      setLearnedAtBuild(Object.keys(v.saved).length + Object.keys(v.notForMe).length);
-      return;
+    // The long tail never changes order, so it is copied once and not per rating.
+    const id = `${v.profileId}|${[...langs].join()}`;
+    if (split.current?.pool !== pool || split.current.id !== id) {
+      const { near, far } = worthScoring(pool, { ...v.watched, ...v.saved }, langs);
+      split.current = { pool, id, near, tail: far.map(x => ({ ...x, _score: -999 })) };
     }
+    const { near, tail } = split.current;
 
-    setRanked(rankCatalogue(pool, { ...shared, taste: t, kinship: k, appetite: a, ...personal(t, v) })
-      .map(r => ({ ...r.show, _why: r.reason, _terms: r.terms, _score: r.total, _warnings: r.warnings,
-                   _confidence: r.confidence, _explore: r.explore })));
+    // In slices, so rating a card never freezes the one sliding in after it.
+    let dead = false;
+    const spread = async step => {
+      for (let i = 0; i < near.length && !dead; i += 250) {
+        step(near.slice(i, i + 250));
+        await new Promise(r => setTimeout(r, 0));
+      }
+      return !dead;
+    };
+    const land = rows => {
+      setRankedFor(`${v.profileId}|${reshuffle}`);
+      setRanked(rows.map(r => ({ ...r.show, _why: r.reason, _terms: r.terms, _score: r.total,
+        _warnings: r.warnings, _confidence: r.confidence, _explore: r.explore,
+        ...(r.per && { _per: Object.fromEntries(r.per.map(x => [x.person.id, x.s.total])) }) })).concat(tail));
+    };
+    const people = who.map(p => {
+      const taste = buildTaste(p, showsByKey);
+      return { id: p.id, name: p.name, taste, kinship: k,
+               appetite: appetiteOf(p, showsByKey), ...personal(taste, p) };
+    });
+    (async () => {
+      if (v.isTogether) {
+        const rows = [];
+        if (!await spread(some => rows.push(...rankTogetherCatalogue(some, people, shared)))) return;
+        land(rows.sort((x, y) => y.total - x.total));
+      } else {
+        const ctx = { ...shared, ...people[0] }, scores = new Map();
+        if (!await spread(some => some.forEach(x => scores.set(x, scoreCandidate(x, ctx))))) return;
+        land(rankCatalogue(near, ctx, { scores }));
+      }
+    })();
     setLearnedAtBuild(Object.keys(v.saved).length + Object.keys(v.notForMe).length);
+    return () => { dead = true; };
     // orderKey is the complete list of things that may reorder the feed.
     // Everything else the ranker needs is read from `live` at build time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderKey, pool, showsByKey]);
+  }, [orderKey, pool]);
 
   /** Where the two of you agree, and where you do not. Only in Together. */
   const household = useMemo(() => {
@@ -362,8 +396,8 @@ export default function App() {
       <main className={tab === 'feed' ? '' : 'pb-24'}>
         {tab === 'feed' && (
           <FeedScreen
-            shows={ranked} meta={poolMeta} loading={loading}
-            onOpen={openDetail} onRefresh={hardRefresh}
+            shows={ranked} rankedFor={rankedFor} paused={Boolean(detail || rateOpen || teachOpen || settingsOpen || offer)} meta={poolMeta} loading={loading}
+            onOpen={openDetail} onRefresh={() => setReshuffle(n => n + 1)} onRate={() => setRateOpen(true)}
             pendingLessons={pendingLessons}
             onRerank={() => setReshuffle(n => n + 1)}
           />

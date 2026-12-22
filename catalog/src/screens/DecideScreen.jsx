@@ -11,10 +11,11 @@ import { moodOf } from '../lib/brain.js';
 import { learnTags, ratingsOf, tagScore, headsUp } from '../lib/tags.js';
 import { subscribedIds, homeOf, openIn, checkEverywhere } from '../lib/services.js';
 import { estimateHours } from '../lib/rank.js';
+import { pickOf } from '../lib/picks.js';
 import { ratingOf, saySample } from '../lib/votes.js';
 import { isFinished, nextUnwatched } from '../lib/derive.js';
 import { fetchShow } from '../lib/tvmaze.js';
-import { useStore, actions, watchedSet } from '../lib/store.js';
+import { useStore, actions, watchedSet, minds } from '../lib/store.js';
 import { VideoBox, useTrailer, Reviews } from '../components/Videos.jsx';
 import MoodShelf from '../components/MoodShelf.jsx';
 
@@ -419,16 +420,17 @@ function Duel({ game, people, onBack, onPick, onNeither, onSeen, onEnough, onOpe
 
 function Answer({ game, people, mineIds, onOpen, onVeto, onRestart, onBack }) {
   const state = useStore();
-  const models = useMemo(() => (people ? people.map(p => state.profiles[p.id]) : [state])
+  const models = useMemo(() => minds()
     .map(p => ({ model: learnTags(ratingsOf(p), p.taste?.tags) })).filter(m => m.model.mass >= 5), [state, people]);
   const v = useMemo(() => verdict(blend(game.boards)), [game.boards]);
   const [asking, setAsking] = useState(false);
+  const [seen, setSeen] = useState(false);
   const show = v?.winner?.show;
   const trailer = useTrailer(show);
   const [full, setFull] = useState(null);
   useEffect(() => {
     let dead = false;
-    setFull(null); setAsking(false);
+    setFull(null); setAsking(false); setSeen(false);
     if (show) fetchShow(show.tvmazeId).then(r => { if (!dead) setFull(r.show); }).catch(() => {});
     return () => { dead = true; };
   }, [show?.key]);
@@ -504,6 +506,7 @@ function Answer({ game, people, mineIds, onOpen, onVeto, onRestart, onBack }) {
           .filter(Boolean).join(' · ')}
       </p>
 
+      {pickOf(show) && <p className="mt-3 text-[17px] font-medium leading-snug">{pickOf(show).pitch}</p>}
       {full?.summary && (
         <p className="mt-3 line-clamp-5 text-[14.5px] leading-relaxed text-haze-200">{full.summary}</p>
       )}
@@ -551,6 +554,21 @@ function Answer({ game, people, mineIds, onOpen, onVeto, onRestart, onBack }) {
             Watch this tonight
           </button>
         )}
+        {!decided && (seen ? (
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="How was it?">
+            {[['loved', 'Loved'], ['fine', 'Fine'], ['meh', 'Meh']].map(([v, label]) => (
+              <button key={v} type="button" onClick={() => {
+                actions.rate(state.profileId, show, v, { undoable: true }); onVeto(show, b => drop(b, show.key));
+              }} className="min-h-[50px] rounded-2xl bg-white/[.12] text-[15px] font-semibold active:scale-95">{label}</button>
+            ))}
+          </div>
+        ) : (
+          <button type="button" onClick={() => setSeen(true)}
+                  className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl border
+                             border-white/20 text-[15px] font-semibold active:bg-white/10">
+            <Eye size={17} />{people ? 'We have seen it' : 'I have seen it'}
+          </button>
+        ))}
         <div className="flex gap-2">
           {link && (
             <a href={link} target="_blank" rel="noreferrer"
@@ -579,9 +597,6 @@ function Answer({ game, people, mineIds, onOpen, onVeto, onRestart, onBack }) {
           <p className="mb-2 text-[14px] font-semibold">What is wrong with it?</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={why} onClick={no(b => dislikeTonight(b, show.key))}>Not feeling it</button>
-            <button type="button" className={why} onClick={() => {
-              actions.declareFinished(show); onVeto(show, b => drop(b, show.key));
-            }}>Seen it</button>
             {hours && <button type="button" className={why} onClick={no(b => dropWhere(drop(b, show.key),
               s => (estimateHours(s)?.hours ?? 0) >= hours.hours * 0.8))}>Too long</button>}
             {dark != null && dark > 0.35 && <button type="button" className={why}

@@ -29,6 +29,7 @@
  *     has two. Collaborative filtering is not available here, so authorship
  *     kinship stands in for it — weaker on breadth, stronger on explanation.
  */
+import { pickOf } from './picks.js';
 import { tagScore, sayTags } from './tags.js';
 import { scoreShow as tasteScore } from './taste.js';
 import { kinshipReason } from './kinship.js';
@@ -151,6 +152,13 @@ export function appetiteOf(profileView, showsByKey) {
 /** What a perfect sit-next-to-your-favourites is worth. Set by measurement. */
 let NEAR = 44;
 export const tuneNear = v => { NEAR = v; };
+/**
+ * What a hand pick is worth, by strength. A nudge between close contenders and
+ * no more: at 4, 9 and 15 it pushed down shows held-out viewers went on to love
+ * (top 50 fell from 25% to 17%, and from 33% to 25%). See scripts/eval-brain.mjs.
+ */
+let PICK = [0, 1, 2, 4];
+export const tunePicks = v => { PICK = v; };
 /** What your tag weights are worth, and where nearness stops adding once they speak. */
 let TAGW = 30, CAP = 0.5;
 export const tuneTags = (w, cap) => { TAGW = w; CAP = cap; };
@@ -250,6 +258,11 @@ export function scoreCandidate(show, ctx) {
 
   // 1b2. What it is like, against what you turn out to like. lib/tags.js.
   if (tagged) terms.push(term('your kind of show', TAGW * ctx.tagModel.contrast * tagged.lift * (tagged.sure ? 1 : 0.5), sayTags(tagged)));
+
+  // 1b3. Somebody who knows television would press it on you. lib/picks.js.
+  //      Only once there is a taste to aim it with; cold, it would just be a list.
+  const pick = (aff || tagged) && pickOf(show);
+  if (pick) terms.push(term('hand picked', PICK[pick.strength], null));
 
   // 1c. The same maker, known offline and at once for every show on the map.
   const maker = ctx.makers && factsOf(show)?.makers.find(m => ctx.makers.has(m));
@@ -463,6 +476,26 @@ function headline(terms) {
 /* ───────────────────────────────────────────────────────── ordering ───── */
 
 /**
+ * The shows worth the full arithmetic, and everything else.
+ *
+ * Scoring all 82,000 twice froze a phone for seconds, to order shows nobody
+ * has heard of. Anything with real viewers, a hand pick, something new, or a
+ * show you have touched gets scored. The rest follows by popularity, so search
+ * and the grid still reach all of it.
+ */
+export function worthScoring(pool, touched = {}, languages = null) {
+  const near = [], far = [];
+  const recent = String(new Date().getFullYear() - 1);
+  for (const s of pool) {
+    const v = ratingOf(s)?.votes ?? 0;
+    (touched[s.key] || pickOf(s) || ((!languages?.size || languages.has(s.language)) && (v >= 4000 || (s.weight ?? 0) >= 88 || (s.premiered >= recent && (s.weight ?? 0) >= 60)))
+      ? near : far).push(s);
+  }
+  far.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
+  return { near, far };
+}
+
+/**
  * Rank the catalogue for one person.
  *
  * Exploration is deliberate and declared. A recommender that only ever shows
@@ -484,7 +517,7 @@ function headline(terms) {
  * about, and the tail follows in plain descending score. Scoring already ran
  * over every candidate, so this costs a slice rather than any more work.
  */
-export function rankCatalogue(candidates, ctx, { curated = 400, exploreEvery = 7 } = {}) {
+export function rankCatalogue(candidates, ctx, { curated = 400, exploreEvery = 7, scores = null } = {}) {
   const scored = [];
   for (const show of candidates) {
     if (ctx.notForMe?.[show.key]) continue;
@@ -492,7 +525,8 @@ export function rankCatalogue(candidates, ctx, { curated = 400, exploreEvery = 7
       const a = ctx.availabilityFor?.(show);
       if (a?.known && !a.onMine.length) continue;
     }
-    const s = scoreCandidate(show, ctx);
+    // Already worked out, when the caller spread the arithmetic over several frames.
+    const s = scores?.get(show) ?? scoreCandidate(show, ctx);
     // A finished show scores -Infinity rather than being filtered inside
     // scoreCandidate, so it has to be dropped here too — otherwise it fell
     // through to the exploration pool and came back as "a stretch".
@@ -599,7 +633,7 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
      * so one person's enthusiasm cannot buy the other's indifference.
      */
     const leanEach = per.map(x => x.s.terms
-      .filter(t => t.name === 'taste' || t.name === 'close to what you love')
+      .filter(t => t.name === 'taste' || t.name === 'close to what you love' || t.name === 'your kind of show')
       .reduce((n, t) => n + t.value, 0));
     const bothLean = Math.min(...leanEach);
 
@@ -623,7 +657,8 @@ export function rankTogetherCatalogue(candidates, people, ctx, { limit = Infinit
       warnings: [...new Set(per.flatMap(x => x.s.warnings))],
       agree: agree.map(prettyFeature),
       clash: clash.map(prettyFeature),
-      reason: togetherHeadline(per, agree, clash),
+      // "You both like on ABC" is a fact about a channel, not a reason.
+      reason: togetherHeadline(per, agree.filter(f => !/^(network|era|status|length|lang):/.test(f)), clash),
       confidence: per.every(x => x.s.confidence === 'good') ? 'good'
                 : per.some(x => x.s.confidence === 'guessing') ? 'guessing' : 'thin',
     });
@@ -703,6 +738,11 @@ export function describeCommonGround(people) {
 }
 
 function togetherHeadline(per, agree = [], clash = []) {
+  // The best reason there is: shows you both love, whose fans love this.
+  const near = per.map(x => x.s.terms.find(t => t.name === 'close to what you love' && t.value > 0)?.why);
+  if (near.every(Boolean) && new Set(near).size === 1) return near[0];
+  const kind = per.map(x => x.s.terms.find(t => t.name === 'your kind of show' && t.value > 0)?.why);
+  if (kind.every(Boolean) && new Set(kind).size === 1) return kind[0];
   if (agree.length) {
     return `You both like ${agree.slice(0, 2).map(prettyFeature).join(' and ')}.` +
            (clash.length ? ` (You differ on ${prettyFeature(clash[0])}.)` : '');

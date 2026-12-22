@@ -44,6 +44,14 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
   const [phase, setPhase] = useState('idle');   // idle | loading | playing | failed
   /** Asked to play, and nothing happened. See the watchdog below. */
   const [stalled, setStalled] = useState(false);
+  /** YouTube draws its own title and buttons for the first seconds. The still stays up over them. */
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    setShown(false);
+    if (phase !== 'playing') return;
+    const t = setTimeout(() => setShown(true), 3400);
+    return () => clearTimeout(t);
+  }, [phase, videoKey]);
   /** Bumped to force the player to be built again from scratch. */
   const [retry, setRetry] = useState(0);
 
@@ -192,19 +200,11 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
   return (
     <>
       <div
-        className={`pointer-events-none absolute inset-0 transition-opacity duration-700
-                    ${phase === 'playing' ? 'opacity-100' : 'opacity-0'}`}
+        className={`trailer-frame pointer-events-none absolute inset-0 transition-opacity duration-700
+                    ${shown ? 'opacity-100' : 'opacity-0'}`}
         aria-hidden="true"
       >
-        {/* 16:9 scaled to cover a 9:19.5 phone. The overscan is deliberate:
-            letterboxing a trailer inside a full-bleed card looks broken. */}
-        <div className="absolute left-1/2 top-1/2 h-full w-full -translate-x-1/2 -translate-y-1/2
-                        overflow-hidden">
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2
-                          aspect-video w-[177.78vh] min-w-full">
-            <div ref={hostRef} className="h-full w-full" />
-          </div>
-        </div>
+        <div ref={hostRef} className="h-full w-full" />
       </div>
 
       {/* Nothing is playing and something should be. Say so, and offer the fix. */}
@@ -234,9 +234,8 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           // z-30 puts this above the card's full-bleed "open details" overlay
           // (z-10). Without it the mute toggle is painted under that button and
           // simply cannot be tapped.
-          className="tap absolute right-3 z-30 rounded-full glass border border-white/15
+          className="tap absolute bottom-2 right-2 z-30 rounded-full glass border border-white/15
                      text-white/90 active:scale-95 transition"
-          style={{ top: 'calc(env(safe-area-inset-top) + 3.75rem)' }}
           aria-label={muted ? 'Turn the sound on'
                     : blocked ? 'Sound is blocked until you tap. Tap for sound.'
                     : 'Mute the trailer'}

@@ -18,7 +18,7 @@ await page.addInitScript(() => {
     saved: Object.fromEntries(ids.map(i => [`tvmaze:${i}`, { addedAt: now, name: String(i), loved: true }])),
     watched: Object.fromEntries(ids.map(i => [`tvmaze:${i}`, { __all: now }])),
     notForMe: {}, seen: {}, providerLog: {}, moodLog: [], taste: { likes: {}, dislikes: {}, explicit: {} }, gone: {}, updatedAt: now });
-  localStorage.setItem('tonight:v2', JSON.stringify({ version: 2, active: 'p1', introSeen: true,
+  localStorage.setItem('tonight:v2', JSON.stringify({ version: 2, active: 'p1', pairFirst: true, introSeen: true,
     profiles: { p1: person('Skylar', [169, 179]), p2: person('Anja', [526, 171]) } }));
 });
 const store = () => page.evaluate(() => JSON.parse(localStorage.getItem('tonight:v2')));
