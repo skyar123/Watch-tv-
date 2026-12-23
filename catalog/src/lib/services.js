@@ -131,6 +131,8 @@ export const STREAMERS = SERVICES.filter(s => s.tier === 'streamer');
 
 /** The sentinel bucket meaning "anything on a service I pay for". */
 export const MINE = 'mine';
+/** Every show there is, as a choice of its own now that the short list is the default. */
+export const ALL = 'all';
 
 /** Which service ids a profile's service list refers to. */
 export function subscribedIds(mine = []) {
@@ -146,6 +148,7 @@ export function subscribedIds(mine = []) {
 export function bucketName(id) {
   if (!id) return null;
   if (id === MINE) return 'Your services';
+  if (id === ALL) return 'Everything';
   if (id.startsWith('ch:')) return id.slice(3);
   return serviceById(id)?.name || id;
 }

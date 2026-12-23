@@ -1,24 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX, Play } from 'lucide-react';
 
 /**
- * The autoplaying trailer behind a feed card.
+ * The feed's trailer player. There is one, and it is kept.
  *
- * Rules baked in here:
- *
- *  • YouTube's terms require playback in their player, and TMDB gives us a
- *    YouTube key, so this is an IFrame API embed and not a raw video file.
- *  • iOS only permits inline autoplay when muted. `mute=1` and `playsinline=1`
- *    are not styling — without them the video simply never starts, or Safari
- *    takes it fullscreen. Unmuting is a user gesture, which is what the button
- *    is for.
- *  • The backdrop still renders underneath, always. If the embed is slow,
- *    blocked, region-locked or the show has no trailer at all, the card is a
- *    poster rather than a black box.
- *  • Only mount this for the centred card. The parent tears it down otherwise;
- *    a stack of decoding players is how a long scroll kills a phone.
+ *  • YouTube's terms require playback in their player, so this is an IFrame API
+ *    embed. A new one per card cost a second or more of loading every time, so
+ *    this one is handed the next video instead.
+ *  • iOS only starts a video by itself when it is silent and inline: `mute=1`
+ *    and `playsinline=1` are not styling.
+ *  • iOS also PAUSES a video whose sound was turned on without a tap. Keeping
+ *    the same player gives the sound its best chance of carrying over; when it
+ *    does not, the video goes back to silent and the button offers the sound.
+ *  • The card's own picture is always underneath, so slow, blocked or missing
+ *    is a still and never a black box.
  */
-
 let apiPromise = null;
 function loadYouTubeAPI() {
   if (apiPromise) return apiPromise;
@@ -36,286 +32,227 @@ function loadYouTubeAPI() {
   return apiPromise;
 }
 
-/**
- * Learned the first time the browser stops a trailer because we turned its
- * sound on without a tap. From then on no card tries: it plays quietly and
- * offers the sound, instead of stuttering on every single one.
- */
+/** Learned the first time sound without a tap stops a video. After that, no card tries. */
 let soundNeedsTap = false;
 
-export default function TrailerLayer({ videoKey, active, muted, onToggleMute, onState }) {
-  const hostRef = useRef(null);
-  const playerRef = useRef(null);
-  /** The browser refused to unmute, so the UI must not pretend otherwise. */
-  const [blocked, setBlocked] = useState(false);
-  /** We have turned this player's sound on. A pause after that is about the sound. */
-  const loud = useRef(false);
+/** How long YouTube draws its own title and buttons over a video that has just begun. */
+const CHROME_MS = 3200;
+
+export default function TrailerLayer({ card, videoKey, muted, onToggleMute }) {
+  const box = useRef(null);
   const [phase, setPhase] = useState('idle');   // idle | loading | playing | paused | failed
-  /** Asked to play, and nothing happened. See the watchdog below. */
+  const [shown, setShown] = useState(false);    // past YouTube's opening title
   const [stalled, setStalled] = useState(false);
-  /** YouTube draws its own title and buttons for the first seconds. The still stays up over them. */
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    setShown(false);
-    if (phase !== 'playing') return;
-    const t = setTimeout(() => setShown(true), 3400);
-    return () => clearTimeout(t);
-  }, [phase, videoKey]);
-  /** Bumped to force the player to be built again from scratch. */
-  const [retry, setRetry] = useState(0);
-  /** Refusals so far for this video. YouTube turns down a good one now and then. */
-  const refused = useRef(0);
-  useEffect(() => { refused.current = 0; }, [videoKey, active]);
+  const [blocked, setBlocked] = useState(false); // sound is wanted and refused
+  /** Everything the player's own callbacks need, which must never be a stale render's. */
+  const m = useRef({ player: null, ready: false, want: null, started: false, loud: false,
+                     refused: 0, rescues: 0, timers: new Set() }).current;
+  const wantSound = useRef(false);
+  wantSound.current = !muted;
 
-  useEffect(() => {
-    if (!active || !videoKey) return;
-    let cancelled = false;
-    let player = null;
-    let rescues = 0, rescue = 0;
-    loud.current = false;
-    setBlocked(false);
-    setPhase('loading');
+  const later = useCallback((fn, ms) => {
+    const t = setTimeout(() => { m.timers.delete(t); fn(); }, ms);
+    m.timers.add(t);
+  }, [m]);
+  const calm = useCallback(() => { m.timers.forEach(clearTimeout); m.timers.clear(); }, [m]);
 
-    /**
-     * Nobody can pause a trailer here: there is no control for it. So a pause
-     * is always the browser's doing, nearly always iOS objecting to sound that
-     * no tap asked for. Go back to silent, which it allows, and carry on.
-     */
-    const paused = target => {
-      setPhase('paused');
-      if (document.hidden) return;             // picked up again on return
-      if (loud.current) { soundNeedsTap = true; loud.current = false; setBlocked(true); }
-      if (rescues++ >= 3) { setStalled(true); return; }
-      clearTimeout(rescue);
-      rescue = setTimeout(() => {
-        if (cancelled) return;
-        try { target.mute(); target.playVideo(); } catch { /* gone */ }
-      }, 120);
-    };
-    const onReturn = () => {
-      if (document.hidden || cancelled) return;
-      rescues = 0;
-      const p = playerRef.current;
-      try { if (p && p.getPlayerState?.() !== window.YT.PlayerState.PLAYING) paused(p); } catch { /* gone */ }
-    };
-    document.addEventListener('visibilitychange', onReturn);
+  /** Give up on the sound and keep the picture. */
+  const quiet = useCallback(() => {
+    if (m.loud) { soundNeedsTap = true; m.loud = false; setBlocked(true); }
+    try { m.player.mute(); m.player.playVideo(); } catch { /* gone */ }
+  }, [m]);
 
+  const build = useCallback(key => {
+    try { m.player?.destroy?.(); } catch { /* gone */ }
+    m.player = null; m.ready = false; m.loud = false;
     loadYouTubeAPI().then(YT => {
-      if (cancelled || !hostRef.current) return;
-      player = new YT.Player(hostRef.current, {
-        videoId: videoKey,
+      if (!box.current || m.player || !m.want) return;
+      const host = document.createElement('div');
+      box.current.replaceChildren(host);
+      m.player = new YT.Player(host, {
+        videoId: key,
         // A second try goes to the other address, which often says yes.
-        host: refused.current % 2 ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com',
+        host: m.refused % 2 ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com',
+        width: '100%', height: '100%',
         playerVars: {
-          autoplay: 1,
-          mute: 1,               // required for iOS inline autoplay, full stop
-          playsinline: 1,        // otherwise Safari goes fullscreen on play
-          // The IFrame API talks to the embed over postMessage, and without an
-          // origin it is free to refuse the handshake. When that happens
-          // onReady never fires, so the card sits on its backdrop for ever with
-          // no error: the exact "autoplay isn't working" shape, and the exact
-          // thing a stubbed player in a test can never reproduce.
-          origin: typeof location !== 'undefined' ? location.origin : undefined,
-          enablejsapi: 1,
-          controls: 0,
-          loop: 1,
-          playlist: videoKey,    // single-video loop needs the id repeated here
-          modestbranding: 1,
-          rel: 0,
-          fs: 0,
-          disablekb: 1,
-          iv_load_policy: 3,
-          cc_load_policy: 0,
+          autoplay: 1, mute: 1, playsinline: 1, controls: 0, modestbranding: 1, rel: 0, fs: 0,
+          disablekb: 1, iv_load_policy: 3, cc_load_policy: 0, enablejsapi: 1,
+          // Without it the embed may ignore us, and onReady never comes.
+          origin: location.origin,
         },
         events: {
           onReady: e => {
-            if (cancelled) { e.target.destroy?.(); return; }
-            playerRef.current = e.target;
-            // Always start muted. iOS will refuse inline autoplay otherwise,
-            // and a card that shows a still because it tried to start loud is
-            // worse than one that plays quietly. The mute effect below then
-            // tries to honour whatever the parent wants.
+            if (e.target !== m.player) return;
+            m.ready = true;
+            if (!m.want) { e.target.pauseVideo?.(); return; }
             e.target.mute();
-            e.target.playVideo();
+            if (m.want !== key) e.target.loadVideoById(m.want); else e.target.playVideo();
           },
           onStateChange: e => {
-            if (cancelled) return;
-            if (e.data === window.YT.PlayerState.PLAYING) { setPhase('playing'); onState?.('playing'); }
-            else if (e.data === window.YT.PlayerState.PAUSED) paused(e.target);
-            // A looped single video can still fire ENDED on some clients.
-            if (e.data === window.YT.PlayerState.ENDED) e.target.playVideo();
-          },
-          onError: () => {
-            if (cancelled) return;
-            // The same video can be refused once and play a second later, so
-            // ask twice more before believing it. The still is up meanwhile.
-            if (refused.current < 2) {
-              refused.current++;
-              clearTimeout(rescue);
-              rescue = setTimeout(() => { if (!cancelled) setRetry(n => n + 1); }, 500 * refused.current);
-              return;
+            if (e.target !== m.player) return;
+            const S = window.YT.PlayerState;
+            if (e.data === S.PLAYING) {
+              if (!m.want) { e.target.pauseVideo?.(); return; }
+              const id = e.target.getVideoData?.()?.video_id;
+              if (id && id !== m.want) return;         // the last card's, still talking
+              m.started = true;
+              setPhase('playing');
+            } else if (e.data === S.PAUSED && m.want && m.started) {
+              // Nobody can pause it here, so this is the browser's doing.
+              setPhase('paused');
+              if (document.hidden) return;             // picked up again on return
+              if (m.rescues++ >= 3) { setStalled(true); return; }
+              later(quiet, 120);
+            } else if (e.data === S.ENDED && m.want) {
+              setPhase('loading');
+              e.target.seekTo?.(0); e.target.playVideo();
             }
-            setPhase('failed');
-            onState?.('failed');
+          },
+          onError: e => {
+            if (e.target !== m.player || !m.want) return;
+            // The same video can be refused once and play a second later.
+            if (m.refused < 2) {
+              m.refused++;
+              const again = m.want;
+              later(() => { if (m.want === again) build(again); }, 500 * m.refused);
+            } else setPhase('failed');
           },
         },
       });
-    }).catch(() => { if (!cancelled) { setPhase('failed'); onState?.('failed'); } });
+    }).catch(() => { if (m.want) setPhase('failed'); });
+  }, [m, later, quiet]);
 
-    return () => {
-      cancelled = true;
-      clearTimeout(rescue);
-      document.removeEventListener('visibilitychange', onReturn);
-      onState?.('idle');
-      try { playerRef.current?.destroy?.(); } catch { /* already gone */ }
-      try { player?.destroy?.(); } catch { /* not constructed yet */ }
-      playerRef.current = null;
+  // The card changed.
+  useEffect(() => {
+    calm();
+    setStalled(false); setBlocked(false);
+    Object.assign(m, { want: videoKey, started: false, refused: 0, rescues: 0 });
+    if (!videoKey) {
+      setPhase('idle');
+      try { if (m.ready) m.player.pauseVideo(); } catch { /* gone */ }
+      return;
+    }
+    setPhase('loading');
+    try { if (m.ready) m.player.pauseVideo(); } catch { /* gone */ }
+    // A moment, so flicking past five cards does not load five videos.
+    later(() => {
+      if (!m.player) { build(videoKey); return; }
+      if (!m.ready) return;                            // onReady picks up m.want
+      m.loud = wantSound.current && !soundNeedsTap;
+      try {
+        if (!m.loud) m.player.mute();
+        m.player.loadVideoById(videoKey);
+      } catch { build(videoKey); return; }
+      // Some browsers refuse to start at all rather than start and pause.
+      if (m.loud) later(() => { if (!m.started && m.loud) quiet(); }, 2500);
+    }, 160);
+    // By card and not only by video: two shows can share a trailer.
+  }, [card, videoKey, m, build, calm, later, quiet]);
+
+  useEffect(() => {
+    // Coming back to the app: the phone stopped it, so start it again.
+    const back = () => {
+      if (document.hidden || !m.want || !m.ready) return;
+      m.rescues = 0;
+      try { if (m.player.getPlayerState?.() !== window.YT.PlayerState.PLAYING) { m.player.mute(); m.loud = false; m.player.playVideo(); if (wantSound.current) setBlocked(true); } } catch { /* gone */ }
     };
-  }, [videoKey, active, onState, retry]);
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      calm();
+      m.want = null;
+      try { m.player?.destroy?.(); } catch { /* gone */ }
+      m.player = null; m.ready = false;
+    };
+  }, [m, calm]);
 
-  /**
-   * Mute is driven from the parent so only one card can ever be audible.
-   *
-   * WHY THIS CHECKS ITSELF. Unmuting is not a thing a page gets to decide. iOS
-   * only honours it inside a user gesture, and every card after the first
-   * builds its player programmatically as you scroll, so the unMute() call
-   * lands outside any gesture and is silently ignored. The previous version
-   * called unMute() and believed it: you turned the sound on, scrolled, and got
-   * silence from a speaker icon that said the sound was on. The app was wrong
-   * about its own state and there was no way to tell from looking at it.
-   *
-   * So the result is read back. If the player is still muted a moment later,
-   * the button says "tap for sound" rather than claiming to be unmuted, which
-   * is both true and tells you what to do about it.
-   */
   useEffect(() => {
-    const p = playerRef.current;
-    if (!p || phase !== 'playing') return;
-    let timer = 0;
-    try {
-      if (muted) { p.mute(); loud.current = false; setBlocked(false); }
-      else if (soundNeedsTap && !loud.current) setBlocked(true);
-      else {
-        loud.current = true;
-        p.unMute();
-        p.setVolume?.(100);
-        timer = setTimeout(() => {
-          try { setBlocked(Boolean(playerRef.current?.isMuted?.())); } catch { /* gone */ }
-        }, 350);
-      }
-    } catch { /* player torn down mid-flight */ }
-    return () => { if (timer) clearTimeout(timer); };
-  }, [muted, phase]);
-
-  /**
-   * DID IT ACTUALLY START?
-   *
-   * iOS refuses autoplay outright in Low Power Mode, in Low Data Mode, and when
-   * Settings > Accessibility > Motion > Auto-Play Video Previews is off. None
-   * of those are visible to the page: there is no event, no error, no flag to
-   * read. The embed loads, sits at zero, and the card shows a still.
-   *
-   * That is what "the autoplay wasn't working" looks like from the sofa, and
-   * the app had nothing to say about it and no way to start the video by hand.
-   * A phone in Low Power Mode is not a broken app, but a card with no play
-   * button is.
-   *
-   * So if nothing is playing a few seconds after the player was asked to start,
-   * a Play button appears. Tapping it calls playVideo() from inside a real user
-   * gesture, which every one of those settings does honour, and it is the one
-   * thing that works no matter which of them is the cause.
-   */
-  useEffect(() => {
-    setStalled(false);
-    if (!active || !videoKey) return;
-    if (phase === 'playing') return;
-    if (phase === 'failed') { setStalled(true); return; }
-    const t = setTimeout(() => setStalled(true), 4500);
+    setShown(false);
+    if (phase !== 'playing') return;
+    const t = setTimeout(() => setShown(true), CHROME_MS);
     return () => clearTimeout(t);
-  }, [active, videoKey, phase]);
+  }, [phase, videoKey]);
+
+  /**
+   * Low Power Mode, Low Data Mode and one accessibility setting all refuse
+   * autoplay without telling the page. So if nothing has started in a few
+   * seconds there is a Play button, whose tap every one of them honours.
+   */
+  useEffect(() => {
+    if (!videoKey || phase === 'playing') { setStalled(false); return; }
+    if (phase === 'failed') { setStalled(true); return; }
+    const t = setTimeout(() => setStalled(true), 5000);
+    return () => clearTimeout(t);
+  }, [videoKey, phase]);
+
+  /** The sound is on screen as the truth: read back, never assumed. */
+  const checkSound = useCallback(() => later(() => {
+    try { if (m.player?.isMuted?.() && wantSound.current) { m.loud = false; setBlocked(true); } } catch { /* gone */ }
+  }, 500), [m, later]);
+
+  useEffect(() => {
+    if (phase !== 'playing' || !m.ready) return;
+    try {
+      if (muted) { m.player.mute(); m.loud = false; setBlocked(false); }
+      else if (m.loud) checkSound();
+      else if (soundNeedsTap) setBlocked(true);
+      else { m.loud = true; m.player.unMute(); m.player.setVolume?.(100); checkSound(); }
+    } catch { /* gone */ }
+  }, [muted, phase, videoKey, m, checkSound]);
 
   /** Runs inside the tap itself, which is the only place iOS accepts it. */
   const tapSound = () => {
-    const p = playerRef.current;
     if (muted || blocked) {
-      loud.current = true;
+      m.loud = true; m.rescues = 0;
       setBlocked(false);
-      try { p?.unMute(); p?.setVolume?.(100); p?.playVideo(); } catch { /* gone */ }
-      clearTimeout(soundCheck.current);
-      soundCheck.current = setTimeout(() => {
-        try { if (playerRef.current?.isMuted?.()) { loud.current = false; setBlocked(true); } } catch { /* gone */ }
-      }, 500);
+      wantSound.current = true;
+      try { m.player.unMute(); m.player.setVolume?.(100); m.player.playVideo(); } catch { /* gone */ }
+      checkSound();
       if (muted) onToggleMute?.();
     } else onToggleMute?.();
   };
-  const soundCheck = useRef(0);
-  useEffect(() => () => clearTimeout(soundCheck.current), []);
 
-  /** Start it by hand. The gesture is the whole point. */
   const startByHand = () => {
     setStalled(false);
-    const p = playerRef.current;
-    try {
-      if (p?.playVideo) { p.mute?.(); p.playVideo(); return; }
-    } catch { /* fall through to a reload */ }
-    // No player at all: the API never loaded or the handshake failed. Rebuild.
-    // The nonce is what actually does it: the player effect keys on it, and
-    // setting phase alone would not rebuild anything because phase is not one
-    // of its dependencies.
-    apiPromise = null;
-    refused.current = 0;
-    setRetry(n => n + 1);
+    m.rescues = 0;
+    if (m.ready && phase !== 'failed') {
+      try { m.player.mute(); m.loud = false; m.player.playVideo(); return; } catch { /* rebuild */ }
+    }
+    m.refused = 0; m.want = videoKey;
+    setPhase('loading');
+    build(videoKey);
   };
 
-  if (!videoKey) return null;
-
+  const on = shown && phase === 'playing';
   return (
     <>
-      <div
-        className={`trailer-frame pointer-events-none absolute inset-0 transition-opacity
-                    ${shown && phase === 'playing' ? 'opacity-100 duration-700' : 'opacity-0 duration-0'}`}
-        aria-hidden="true"
-      >
-        <div ref={hostRef} className="h-full w-full" />
-      </div>
+      <div ref={box} aria-hidden="true"
+           className={`trailer-frame pointer-events-none absolute inset-0 transition-opacity
+                       ${on ? 'opacity-100 duration-700' : 'opacity-0 duration-0'}`} />
 
-      {/* Nothing is playing and something should be. Say so, and offer the fix. */}
-      {active && stalled && phase !== 'playing' && (
-        <button
-          type="button"
-          onClick={e => { e.stopPropagation(); startByHand(); }}
-          className="absolute inset-x-0 top-1/2 z-30 mx-auto flex w-max -translate-y-1/2
-                     flex-col items-center gap-2"
-          aria-label="Play the trailer"
-        >
+      {videoKey && stalled && phase !== 'playing' && (
+        <button type="button" onClick={startByHand} aria-label="Play the trailer"
+                className="pointer-events-auto absolute inset-x-0 top-1/2 z-30 mx-auto flex w-max
+                           -translate-y-1/2 flex-col items-center gap-2">
           <span className="grid h-[4.5rem] w-[4.5rem] place-items-center rounded-full
                            glass border border-white/25 text-white active:scale-90 transition">
             <Play size={30} fill="currentColor" />
           </span>
-          <span className="text-shadow-soft rounded-full glass px-2.5 py-1 text-[11px]
-                           text-haze-200">
+          <span className="rounded-full glass px-2.5 py-1 text-[11px] text-haze-200">
             {phase === 'failed' ? 'Trailer would not load. Tap to retry.' : 'Tap to play'}
           </span>
         </button>
       )}
 
-      {(phase === 'playing' || phase === 'paused') && (
-        <button
-          type="button"
-          onClick={e => { e.stopPropagation(); tapSound(); }}
-          // z-30 puts this above the card's full-bleed "open details" overlay
-          // (z-10). Without it the mute toggle is painted under that button and
-          // simply cannot be tapped.
-          className="tap absolute bottom-2 right-2 z-30 rounded-full glass border border-white/15
-                     text-white/90 active:scale-95 transition"
+      {videoKey && (phase === 'playing' || phase === 'paused') && (
+        <button type="button" onClick={tapSound}
+          className="tap pointer-events-auto absolute bottom-2 right-2 z-30 rounded-full glass border
+                     border-white/15 text-white/90 active:scale-95 transition"
           aria-label={muted ? 'Turn the sound on'
                     : blocked ? 'Sound is blocked until you tap. Tap for sound.'
-                    : 'Mute the trailer'}
-        >
+                    : 'Mute the trailer'}>
           {muted || blocked ? <VolumeX size={19} /> : <Volume2 size={19} />}
-          {blocked && !muted && (
-            <span className="ml-1 text-[10px] font-medium">tap for sound</span>
-          )}
+          {blocked && !muted && <span className="ml-1 text-[10px] font-medium">tap for sound</span>}
         </button>
       )}
     </>

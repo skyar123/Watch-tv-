@@ -1,6 +1,5 @@
-import { memo, useRef, useState, useCallback } from 'react';
+import { memo, useRef, useState, useCallback, useLayoutEffect } from 'react';
 import { Bookmark, BookmarkCheck, Heart, Info, X, Check, Smile, Frown, Star } from 'lucide-react';
-import TrailerLayer from './TrailerLayer.jsx';
 import TasteFit from './TasteFit.jsx';
 import { useSwipe } from '../lib/useSwipe.js';
 import { ratingOf, saySample } from '../lib/votes.js';
@@ -15,7 +14,7 @@ import { estimateHours } from '../lib/rank.js';
  * readable and most of the picture was off the sides.
  */
 function FeedCard({
-  show, why, active, enriched, trailerKey, home, muted, onToggleMute,
+  show, why, active, enriched, home, onDrag,
   onOpen, onSave, onHide, onRate, onWatched, saved, index,
 }) {
   const wide = enriched?.backdrop || show.backdrop;
@@ -29,6 +28,14 @@ function FeedCard({
     onHide: () => onHide(show),
     enabled: active,
   });
+
+  const moved = {
+    transform: swipe.dx || swipe.flying
+      ? `translateX(${swipe.dx}px) rotate(${swipe.rotation}deg) scale(${swipe.scale})` : '',
+    transition: swipe.dx === 0 || swipe.flying ? 'transform .24s cubic-bezier(.2,.9,.3,1)' : 'none',
+  };
+  // The one trailer player floats over whichever card is up, so it is told to lean too.
+  useLayoutEffect(() => { if (active) onDrag?.(moved); }, [active, moved.transform, moved.transition, onDrag]);
 
   const lastTap = useRef(0);
   const tapTimer = useRef(0);
@@ -66,11 +73,7 @@ function FeedCard({
     >
       <div
         className="feed-body absolute inset-0"
-        style={{
-          transform: swipe.dx || swipe.flying
-            ? `translateX(${swipe.dx}px) rotate(${swipe.rotation}deg) scale(${swipe.scale})` : undefined,
-          transition: swipe.dx === 0 || swipe.flying ? 'transform .24s cubic-bezier(.2,.9,.3,1)' : 'none',
-        }}
+        style={moved}
       >
         <div className="feed-media relative overflow-hidden bg-ink-900">
           {show.poster && (
@@ -88,7 +91,6 @@ function FeedCard({
                  loading={index < 2 ? 'eager' : 'lazy'}
                  className="absolute inset-0 h-full w-full animate-fade-in object-cover no-drag" />
           )}
-          <TrailerLayer videoKey={trailerKey} active={active} muted={muted} onToggleMute={onToggleMute} />
         </div>
 
         <button type="button" onClick={onCardTap} className="absolute inset-0 z-10"
@@ -141,7 +143,7 @@ function FeedCard({
         </div>
 
         {swipe.direction && (
-          <div className={`pointer-events-none absolute top-1/3 z-40 flex items-center gap-2 rounded-2xl border-[3px]
+          <div className={`pointer-events-none absolute top-1/2 z-40 flex items-center gap-2 rounded-2xl border-[3px]
               bg-ink-950/70 px-4 py-2 text-2xl font-black
               ${swipe.direction === 'like' ? 'left-7 -rotate-12 border-mint text-mint' : 'right-7 rotate-12 border-pop text-pop'}`}
                style={{ opacity: Math.min(1, swipe.progress * 1.4) }} aria-hidden="true">

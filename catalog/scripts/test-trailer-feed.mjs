@@ -84,6 +84,21 @@ await page.addInitScript(() => {
       this.playing = true;
       this.opts?.events?.onStateChange?.({ data: State.PLAYING, target: this });
     }
+    getVideoData() { return { video_id: this.opts.videoId }; }
+    pauseVideo() { if (this.playing) this.stop(); }
+    seekTo() {}
+    /** The next card's video, in the same player. */
+    loadVideoById(id) {
+      this.playing = false; this.opts = { ...this.opts, videoId: id };
+      setTimeout(() => {
+        if (this.destroyed || this.opts.videoId !== id) return;
+        if (window.__refuseVideos > 0) { window.__refuseVideos--; this.opts.events?.onError?.({ data: 150, target: this }); return; }
+        if (window.__refuseAutoplay) return;
+        this.playing = true;
+        this.opts.events?.onStateChange?.({ data: State.PLAYING, target: this });
+        if (window.__pauseOnSound && !this.muted) { window.__pauses = (window.__pauses || 0) + 1; setTimeout(() => this.stop(), 20); }
+      }, 30);
+    }
     destroy() { this.destroyed = true; this.playing = false; }
   }
   window.YT = { Player: FakePlayer, PlayerState: State };
@@ -116,7 +131,6 @@ if (p1[0]) {
   check('mute=1 — iOS refuses inline autoplay otherwise', v.mute === 1);
   check('playsinline=1 — otherwise Safari goes fullscreen', v.playsinline === 1);
   check('autoplay=1', v.autoplay === 1);
-  check('loop needs the id repeated in playlist', v.playlist === p1[0].video, v.playlist);
   check('controls hidden', v.controls === 0);
   check('privacy host', /youtube-nocookie/.test(p1[0].host || ''), p1[0].host);
   check('starts muted', p1[0].muted === true);
@@ -158,13 +172,13 @@ if (await muteBtn.count()) {
 }
 await page.evaluate(() => { window.__refuseUnmute = false; });
 
-console.log('scrolling tears the old player down');
+console.log('scrolling hands the same player the next video');
 const sc = page.locator('.feed-scroll');
 const h = await sc.evaluate(el => el.clientHeight);
 await sc.evaluate((el, h) => el.scrollTo({ top: h, behavior: 'instant' }), h);
 await page.waitForFunction(
-  () => window.__players.every(p => p.destroyed) || window.__players.length >= 2,
-  { timeout: 40000 },
+  first => window.__players.at(-1).opts.videoId !== first && window.__players.at(-1).playing,
+  p1[0]?.video, { timeout: 40000 },
 ).catch(() => {});
 await page.waitForTimeout(600);
 
@@ -178,10 +192,8 @@ const after = await page.evaluate(() => ({
 // trailer resolving, and YouTube rate-limits this sandbox across repeated
 // runs — that is not a fact about the teardown.
 check('never more than one player alive', after.alive <= 1, `${after.alive} alive of ${after.total}`);
-check('the card you left was torn down', after.videos[0].includes('destroyed'), after.videos[0]);
-if (after.total < 2) {
-  console.log('   (the next card had no trailer to mount — likely rate limited; teardown still verified)');
-}
+check('the video you left is not still playing', !after.videos.at(-1).startsWith(p1[0].video)
+  || !await page.evaluate(() => window.__players.at(-1).playing), after.videos.at(-1));
 console.log('   ' + after.videos.join(', '));
 
 console.log('coverage across the first cards');

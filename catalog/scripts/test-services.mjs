@@ -139,6 +139,8 @@ console.log('\nin the app');
 // The feed is a short list; the grid is where all of it lives.
 await page.locator('button[aria-label="Switch to the grid"]').click();
 await page.waitForTimeout(900);
+await page.locator('button').filter({ hasText: /^Everything/ }).first().click();
+await page.waitForTimeout(1500);
 const counter = await page.locator('span', { hasText: /^\s*[\d,]+ shows/ }).first()
   .innerText().catch(() => '');
 const shown = Number((counter.match(/([\d,]+) shows/)?.[1] || '0').replace(/,/g, ''));

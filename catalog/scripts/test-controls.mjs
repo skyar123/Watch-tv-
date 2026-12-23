@@ -95,7 +95,7 @@ check('a heart burst appeared', await page.locator('.animate-burst').count() > 0
 const saved = (await profile()).saved || {};
 check('it saved the show', Object.keys(saved).length === 1, Object.values(saved).map(s => s.name).join());
 await page.waitForTimeout(900);
-check('and the card is still the one you hearted', (await topCard()) === before,
+check('and then it leaves the feed, because it is on your list', (await topCard()) !== before,
       `${before} -> ${await topCard()}`);
 check('no detail sheet opened behind it',
       await page.locator('[role="dialog"], .sheet').count() === 0);

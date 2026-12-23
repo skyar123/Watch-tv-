@@ -118,31 +118,25 @@ export default function App() {
         if (r.ok) setPoolMeta(m => ({ ...m, cast: r.count }));
       });
 
-      const { shows: baked } = await loadCatalogue((shows, meta) => {
-        buildBaseline(shows);       // what television looks like, recomputed as the pool grows
-        setPool(shows);
-        setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast }));
+      /**
+       * What changed since the build: TVmaze's nightly delta, folded into the
+       * full list before it is ranked. It used to land afterwards and cause the
+       * whole order to be worked out a second time. It gets a moment, not a veto.
+       */
+      const deltaP = loadDelta();
+      await loadCatalogue(async (shows, meta) => {
+        let delta = null;
+        if (meta.loaded === 'all') {
+          delta = await Promise.race([deltaP, new Promise(r => setTimeout(() => r(null), 2500))]);
+        }
+        const d = delta?.shows?.length ? applyDelta(shows, delta) : null;
+        const now = d && (d.updated || d.added) ? d.shows : shows;
+        buildBaseline(now);         // what television looks like, recomputed as the pool grows
+        setPool(now);
+        setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast,
+          ...(d ? { delta: { updated: d.updated, added: d.added, at: delta.updatedAt } } : {}) }));
         setLoading(false);
       });
-
-      /**
-       * Then catch up on whatever changed since the build.
-       *
-       * The index is baked, so it ages. TVmaze publishes the exact delta for
-       * the whole database in one request, a scheduled function collects it
-       * nightly, and this folds it in. Last, and never blocking: the feed is
-       * already running by the time it lands, and a stale catalogue is a
-       * perfectly good catalogue.
-       */
-      const delta = await loadDelta();
-      if (delta?.shows?.length) {
-        const { shows: fresh, updated, added } = applyDelta(baked, delta);
-        if (updated || added) {
-          buildBaseline(fresh);
-          setPool(fresh);
-          setPoolMeta(m => ({ ...m, delta: { updated, added, at: delta.updatedAt } }));
-        }
-      }
     } catch (e) {
       setPool([]);
       setPoolMeta({ error: e.message });

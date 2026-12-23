@@ -33,7 +33,7 @@ for (let k = 0; k < 8; k++) { seen.push(await here()); await down(); }
 check('every card is on Netflix, Hulu, Prime or Apple', seen.every(s => /(Netflix|Hulu|Prime Video|Apple TV)/.test(s.where)), seen.map(s => s.name).join(', '));
 check('no show twice', new Set(seen.map(s => s.name)).size === 8);
 const landed = await here(); await page.waitForTimeout(2600);
-check('scrolling fast does not lose the trailer', await page.locator(`[data-idx="${landed.i}"] iframe, [data-idx="${landed.i}"] .trailer-frame`).count() > 0);
+check('scrolling fast does not lose the trailer', await page.locator('.trailer-frame iframe[src*="dQw4w9WgXcQ"]').count() === 1);
 await page.evaluate(() => { window.__slow = []; });
 await page.locator(`[data-idx="${landed.i}"] button[aria-label="Seen it"]`).click();
 await page.locator(`[data-idx="${landed.i}"] button[aria-label="Meh"]`).click();
@@ -45,5 +45,36 @@ check('without freezing', slow < 350, `longest ${Math.round(slow)} ms`);
 const s = await store(); check('what you rate together is kept as together', Object.keys(s.profiles.together.rated).length === 1);
 await page.getByRole('button', { name: 'Undo' }).click();
 check('and can be undone', Object.keys((await store()).profiles.together.rated).length === 0);
+
+// Saving takes a show out of the feed and puts it on a shelf.
+const mine = await here();
+await page.locator(`[data-idx="${mine.i}"] button[aria-label="Save"]`).click();
+await page.waitForTimeout(1300);
+const then = await here();
+check('a saved show leaves the feed', then.name !== mine.name, `${mine.name}, then ${then.name}`);
+await page.locator('button[aria-label="Switch to the grid"]').click();
+const tiles = page.locator('button[aria-label*="Open in the feed"]');
+await tiles.first().waitFor();
+check('the grid is the same short list', await page.getByText(/^\d{2,3} shows for you both$/).count() === 1);
+check('and is light enough for a phone', await page.evaluate(() => document.querySelectorAll('*').length) < 3000,
+  `${await page.evaluate(() => document.querySelectorAll('*').length)} elements`);
+check('without the saved show', !(await tiles.evaluateAll(e => e.map(x => x.getAttribute('aria-label')))).some(x => x.startsWith(`${mine.name},`)));
+const pickName = (await tiles.nth(4).getAttribute('aria-label')).replace(/(, \d{4})?\. Open.*$/, '');
+await tiles.nth(4).click(); await page.waitForTimeout(700);
+check('tapping a tile opens that show', (await here()).name === pickName, pickName);
+await page.getByRole('button', { name: 'Mine', exact: true }).click();
+const row = page.getByLabel('Saved', { exact: true });
+await row.getByText(mine.name, { exact: true }).waitFor();
+check('it is in Saved, on a shelf', await row.locator('h3').count() === 1, await row.locator('h3').innerText());
+
+// Opening the app again.
+await page.reload(); const t0 = Date.now();
+await page.getByRole('button', { name: 'Feed', exact: true }).click();
+await page.waitForSelector('.feed-card'); const quick = Date.now() - t0;
+const opened = await here();
+check('next time there is a card at once', quick < 1500, `${quick} ms`);
+await page.getByText(/^1 of \d+ for you both$/).waitFor({ timeout: 20000 }); await page.waitForTimeout(500);
+const settled = await here();
+check('and it stays put when the rest arrives', settled.name === opened.name && settled.next === opened.next, opened.name);
 check('no errors in the page', !errors.length, errors[0]);
 await browser.close(); console.log(bad ? `\n${bad} failed` : '\nAll passed'); process.exit(bad ? 1 : 0);

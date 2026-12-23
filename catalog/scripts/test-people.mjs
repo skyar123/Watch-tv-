@@ -50,7 +50,7 @@ check('it is a real button, not a footnote', tbox.height >= 44 && tbox.width > 2
       `${Math.round(tbox.width)}x${Math.round(tbox.height)}`);
 if (await player.count()) {
   await player.click();
-  const src = await page.locator('iframe[src*="youtube-nocookie.com/embed/"]').getAttribute('src');
+  const src = await page.locator('[role="dialog"] iframe[src*="youtube-nocookie.com/embed/"]').getAttribute('src');
   check('and it plays here rather than leaving the app', /embed\/[\w-]{11}\?/.test(src), src.split('?')[0]);
 } else {
   check('and says it is a search', /results\?search_query=/.test(await search.getAttribute('href')));

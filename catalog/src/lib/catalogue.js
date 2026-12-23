@@ -57,7 +57,13 @@ async function loadTier(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(45000) });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const doc = await res.json();
-  return { shows: doc.shows.map(hydrate), meta: doc };
+  // In slices: all 75,000 at once stopped the phone answering a touch.
+  const shows = [];
+  for (let i = 0; i < doc.shows.length; i += 3000) {
+    for (const r of doc.shows.slice(i, i + 3000)) shows.push(hydrate(r));
+    await new Promise(r => setTimeout(r, 0));
+  }
+  return { shows, meta: doc };
 }
 
 /**
@@ -99,7 +105,7 @@ export async function loadCatalogue(onTier) {
   try {
     const rest = await loadTier(where.rest);
     const all = core.shows.concat(rest.shows);
-    onTier(all, { ...rest.meta, loaded: 'all' });
+    await onTier(all, { ...rest.meta, loaded: 'all' });
     return { shows: all, meta: rest.meta };
   } catch (e) {
     // A failed tail is not a failed app: the core is a perfectly good catalogue.

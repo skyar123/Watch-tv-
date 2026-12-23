@@ -252,6 +252,13 @@ only services you pay for, already out, well liked or hand picked, and spread ou
 so similar shows do not run together. It opens on both of you. Rating a card
 re-orders what comes later and never what is on screen. The grid still holds everything.
 
+**Saved** shows leave the feed and the grid, and wait in Mine on one of a dozen
+shelves (`src/lib/shelves.js`): Warm and funny, Heavy drama, Hospital shows.
+
+**Opening quickly.** The next 14 cards are kept on the phone (`src/lib/deck.js`), so
+a return visit shows one at once while the catalogue loads. One YouTube player
+serves the whole feed (`TrailerLayer.jsx`).
+
 **Hand picks.** `scripts/brain/picks.txt` has a line and a strength for 173 shows,
 baked by `picks.mjs`. The strength is only a nudge: larger values made held-out
 viewers' results worse, which `eval-brain.mjs --picks a,b,c` will show you.
