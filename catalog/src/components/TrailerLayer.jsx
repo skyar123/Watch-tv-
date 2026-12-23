@@ -36,12 +36,21 @@ function loadYouTubeAPI() {
   return apiPromise;
 }
 
+/**
+ * Learned the first time the browser stops a trailer because we turned its
+ * sound on without a tap. From then on no card tries: it plays quietly and
+ * offers the sound, instead of stuttering on every single one.
+ */
+let soundNeedsTap = false;
+
 export default function TrailerLayer({ videoKey, active, muted, onToggleMute, onState }) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
   /** The browser refused to unmute, so the UI must not pretend otherwise. */
   const [blocked, setBlocked] = useState(false);
-  const [phase, setPhase] = useState('idle');   // idle | loading | playing | failed
+  /** We have turned this player's sound on. A pause after that is about the sound. */
+  const loud = useRef(false);
+  const [phase, setPhase] = useState('idle');   // idle | loading | playing | paused | failed
   /** Asked to play, and nothing happened. See the watchdog below. */
   const [stalled, setStalled] = useState(false);
   /** YouTube draws its own title and buttons for the first seconds. The still stays up over them. */
@@ -54,18 +63,49 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
   }, [phase, videoKey]);
   /** Bumped to force the player to be built again from scratch. */
   const [retry, setRetry] = useState(0);
+  /** Refusals so far for this video. YouTube turns down a good one now and then. */
+  const refused = useRef(0);
+  useEffect(() => { refused.current = 0; }, [videoKey, active]);
 
   useEffect(() => {
     if (!active || !videoKey) return;
     let cancelled = false;
     let player = null;
+    let rescues = 0, rescue = 0;
+    loud.current = false;
+    setBlocked(false);
     setPhase('loading');
+
+    /**
+     * Nobody can pause a trailer here: there is no control for it. So a pause
+     * is always the browser's doing, nearly always iOS objecting to sound that
+     * no tap asked for. Go back to silent, which it allows, and carry on.
+     */
+    const paused = target => {
+      setPhase('paused');
+      if (document.hidden) return;             // picked up again on return
+      if (loud.current) { soundNeedsTap = true; loud.current = false; setBlocked(true); }
+      if (rescues++ >= 3) { setStalled(true); return; }
+      clearTimeout(rescue);
+      rescue = setTimeout(() => {
+        if (cancelled) return;
+        try { target.mute(); target.playVideo(); } catch { /* gone */ }
+      }, 120);
+    };
+    const onReturn = () => {
+      if (document.hidden || cancelled) return;
+      rescues = 0;
+      const p = playerRef.current;
+      try { if (p && p.getPlayerState?.() !== window.YT.PlayerState.PLAYING) paused(p); } catch { /* gone */ }
+    };
+    document.addEventListener('visibilitychange', onReturn);
 
     loadYouTubeAPI().then(YT => {
       if (cancelled || !hostRef.current) return;
       player = new YT.Player(hostRef.current, {
         videoId: videoKey,
-        host: 'https://www.youtube-nocookie.com',
+        // A second try goes to the other address, which often says yes.
+        host: refused.current % 2 ? 'https://www.youtube.com' : 'https://www.youtube-nocookie.com',
         playerVars: {
           autoplay: 1,
           mute: 1,               // required for iOS inline autoplay, full stop
@@ -101,13 +141,22 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
           onStateChange: e => {
             if (cancelled) return;
             if (e.data === window.YT.PlayerState.PLAYING) { setPhase('playing'); onState?.('playing'); }
+            else if (e.data === window.YT.PlayerState.PAUSED) paused(e.target);
             // A looped single video can still fire ENDED on some clients.
             if (e.data === window.YT.PlayerState.ENDED) e.target.playVideo();
           },
           onError: () => {
-            // Embedding disabled, region-locked, or the video is gone. The
-            // backdrop underneath is already on screen, so just stop.
-            if (!cancelled) { setPhase('failed'); onState?.('failed'); }
+            if (cancelled) return;
+            // The same video can be refused once and play a second later, so
+            // ask twice more before believing it. The still is up meanwhile.
+            if (refused.current < 2) {
+              refused.current++;
+              clearTimeout(rescue);
+              rescue = setTimeout(() => { if (!cancelled) setRetry(n => n + 1); }, 500 * refused.current);
+              return;
+            }
+            setPhase('failed');
+            onState?.('failed');
           },
         },
       });
@@ -115,6 +164,8 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
 
     return () => {
       cancelled = true;
+      clearTimeout(rescue);
+      document.removeEventListener('visibilitychange', onReturn);
       onState?.('idle');
       try { playerRef.current?.destroy?.(); } catch { /* already gone */ }
       try { player?.destroy?.(); } catch { /* not constructed yet */ }
@@ -139,11 +190,13 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
    */
   useEffect(() => {
     const p = playerRef.current;
-    if (!p) return;
+    if (!p || phase !== 'playing') return;
     let timer = 0;
     try {
-      if (muted) { p.mute(); setBlocked(false); }
+      if (muted) { p.mute(); loud.current = false; setBlocked(false); }
+      else if (soundNeedsTap && !loud.current) setBlocked(true);
       else {
+        loud.current = true;
         p.unMute();
         p.setVolume?.(100);
         timer = setTimeout(() => {
@@ -176,9 +229,27 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
     setStalled(false);
     if (!active || !videoKey) return;
     if (phase === 'playing') return;
+    if (phase === 'failed') { setStalled(true); return; }
     const t = setTimeout(() => setStalled(true), 4500);
     return () => clearTimeout(t);
   }, [active, videoKey, phase]);
+
+  /** Runs inside the tap itself, which is the only place iOS accepts it. */
+  const tapSound = () => {
+    const p = playerRef.current;
+    if (muted || blocked) {
+      loud.current = true;
+      setBlocked(false);
+      try { p?.unMute(); p?.setVolume?.(100); p?.playVideo(); } catch { /* gone */ }
+      clearTimeout(soundCheck.current);
+      soundCheck.current = setTimeout(() => {
+        try { if (playerRef.current?.isMuted?.()) { loud.current = false; setBlocked(true); } } catch { /* gone */ }
+      }, 500);
+      if (muted) onToggleMute?.();
+    } else onToggleMute?.();
+  };
+  const soundCheck = useRef(0);
+  useEffect(() => () => clearTimeout(soundCheck.current), []);
 
   /** Start it by hand. The gesture is the whole point. */
   const startByHand = () => {
@@ -192,6 +263,7 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
     // setting phase alone would not rebuild anything because phase is not one
     // of its dependencies.
     apiPromise = null;
+    refused.current = 0;
     setRetry(n => n + 1);
   };
 
@@ -200,8 +272,8 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
   return (
     <>
       <div
-        className={`trailer-frame pointer-events-none absolute inset-0 transition-opacity duration-700
-                    ${shown ? 'opacity-100' : 'opacity-0'}`}
+        className={`trailer-frame pointer-events-none absolute inset-0 transition-opacity
+                    ${shown && phase === 'playing' ? 'opacity-100 duration-700' : 'opacity-0 duration-0'}`}
         aria-hidden="true"
       >
         <div ref={hostRef} className="h-full w-full" />
@@ -227,10 +299,10 @@ export default function TrailerLayer({ videoKey, active, muted, onToggleMute, on
         </button>
       )}
 
-      {phase === 'playing' && (
+      {(phase === 'playing' || phase === 'paused') && (
         <button
           type="button"
-          onClick={e => { e.stopPropagation(); onToggleMute?.(); }}
+          onClick={e => { e.stopPropagation(); tapSound(); }}
           // z-30 puts this above the card's full-bleed "open details" overlay
           // (z-10). Without it the mute toggle is painted under that button and
           // simply cannot be tapped.

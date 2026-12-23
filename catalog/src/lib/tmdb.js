@@ -75,7 +75,15 @@ export async function resolveId({ imdbId, name, premiered }) {
  * one answered and how confident it is — a searched match is a good guess, not
  * a fact, and the card says so.
  */
-export async function fetchTrailer({ name, premiered, tmdbId, key }) {
+export async function fetchTrailer(q) {
+  const first = await askTrailer(q);
+  // Busy is not the same as "there is none". One more go, once it has calmed down.
+  if (first.key || !/rate_limited|unreachable|timeout/.test(first.reason || '')) return first;
+  await new Promise(r => setTimeout(r, 3000));
+  return askTrailer(q);
+}
+
+async function askTrailer({ name, premiered, tmdbId, key }) {
   const qs = new URLSearchParams({ name });
   if (premiered) qs.set('year', premiered.slice(0, 4));
   if (tmdbId) qs.set('tmdbId', String(tmdbId));

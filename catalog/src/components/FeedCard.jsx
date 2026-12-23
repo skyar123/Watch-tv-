@@ -20,6 +20,8 @@ function FeedCard({
 }) {
   const wide = enriched?.backdrop || show.backdrop;
   const pick = pickOf(show);
+  // The tags above already say the second half, and two lines did not fit a phone.
+  const line = why?.replace(/(tend to love this), and .*$/, '$1');
   const [asking, setAsking] = useState(false);
 
   const swipe = useSwipe({
@@ -110,9 +112,9 @@ function FeedCard({
             {pick?.pitch || show.summary}
           </p>
           <div className="mt-3"><TasteFit show={show} compact /></div>
-          {why && (
+          {line && (
             <p className="line-clamp-2 text-[13px] leading-snug text-haze-300">
-              {why.charAt(0).toUpperCase() + why.slice(1)}{/[.!?]$/.test(why) ? '' : '.'}
+              {line.charAt(0).toUpperCase() + line.slice(1)}{/[.!?]$/.test(line) ? '' : '.'}
             </p>
           )}
         </div>

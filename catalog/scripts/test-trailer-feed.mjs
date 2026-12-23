@@ -46,6 +46,7 @@ await page.addInitScript(() => {
       host.replaceWith(f);
       setTimeout(() => {
         if (this.destroyed) return;
+        if (window.__refuseVideos > 0) { window.__refuseVideos--; opts.events?.onError?.({ data: 150, target: this }); return; }
         opts.events?.onReady?.({ target: this });
         if (window.__refuseAutoplay) return;      // iOS said no; nothing happens
         this.playing = true;
@@ -59,7 +60,17 @@ await page.addInitScript(() => {
      * refusal is the real iOS behaviour and it is what made the speaker icon
      * lie about the sound being on.
      */
-    unMute() { if (!window.__refuseUnmute) this.muted = false; }
+    unMute() {
+      if (window.__refuseUnmute) return;
+      this.muted = false;
+      // What an iPhone really does: sound without a tap stops the video.
+      if (window.__pauseOnSound && !window.__tapping) {
+        window.__pauses = (window.__pauses || 0) + 1;
+        setTimeout(() => this.stop(), 20);
+      }
+    }
+    stop() { this.playing = false; this.opts.events?.onStateChange?.({ data: State.PAUSED, target: this }); }
+    getPlayerState() { return this.playing ? State.PLAYING : State.PAUSED; }
     isMuted() { return this.muted; }
     setVolume() {}
     /**
@@ -224,6 +235,38 @@ await page.route('**/api/trailer**', route => route.fulfill({
                          channel: 'Test', why: ['stubbed for this test'],
                          fetchedAt: Date.now() }),
 }));
+console.log('\nsound left on, on a phone that only allows it from a tap');
+await page.addInitScript(() => {
+  window.__pauseOnSound = true;
+  for (const [t, v] of [['pointerdown', true], ['click', true]]) addEventListener(t, () => {
+    window.__tapping = v; setTimeout(() => { window.__tapping = false; }, 60); }, true);
+});
+await page.reload({ waitUntil: 'domcontentloaded' });
+await page.locator('button[aria-label="Turn the sound on"]').first().click({ timeout: 30000 });
+await page.waitForTimeout(300);
+const live = () => page.evaluate(() => window.__players.filter(p => !p.destroyed).map(p => ({ playing: p.playing, muted: p.muted })));
+check('a tap turns the sound on', (await live())[0]?.muted === false && (await live())[0]?.playing);
+const next = async () => { await page.evaluate(() => { const r = document.querySelector('.feed-scroll');
+  r.scrollTo({ top: r.scrollTop + r.clientHeight, behavior: 'instant' }); }); await page.waitForTimeout(1600); };
+await next();
+let l = await live();
+check('the next trailer keeps playing when its sound is refused', l.length === 1 && l[0].playing && l[0].muted, JSON.stringify(l));
+check('and offers the sound', await page.getByText('tap for sound').count() === 1);
+await page.locator('button[aria-label^="Sound is blocked"]').click(); await page.waitForTimeout(700);
+l = await live();
+check('one tap brings it back', l[0].playing && !l[0].muted, JSON.stringify(l));
+const before = await page.evaluate(() => window.__pauses);
+await next(); await next(); l = await live();
+check('later cards do not even stutter', l[0].playing && await page.evaluate(() => window.__pauses) === before);
+await page.evaluate(() => window.__players.filter(p => !p.destroyed)[0].stop()); await page.waitForTimeout(500);
+check('any other pause recovers too', (await live())[0].playing);
+await page.evaluate(() => { window.__refuseVideos = 2; });
+await next(); await page.waitForTimeout(1500);
+check('a video YouTube refuses twice is asked for again', (await live()).filter(p => p.playing).length === 1);
+await page.evaluate(() => { const p = window.__players.filter(q => !q.destroyed)[0]; p.playVideo = by => { if (by) p.constructor.prototype.playVideo.call(p, by); }; p.stop(); });
+await page.waitForTimeout(6000);
+check('and if it cannot, there is a play button', await page.locator('button[aria-label="Play the trailer"]').count() === 1);
+
 await page.addInitScript(() => { window.__refuseAutoplay = true; });
 await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForSelector('.feed-card', { timeout: 30000 });

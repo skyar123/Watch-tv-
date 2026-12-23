@@ -76,6 +76,9 @@ const FILM_SHAPED = /\bmovie\b|\bthe film\b|\bel camino\b/;
  */
 const leadSegment = title => norm(String(title).split(/[|–—:]|\s-\s/)[0]);
 
+/** The words a title may put straight after the show's name. */
+const FILLER = /^(trailer|teaser|first|new|series|s\d+|\d+|hd|4k|uhd|us|uk|usa|on|by|bbc|fx|abc|nbc|cbs|cw|fox|hulu|max|prime|amazon|apple|disney|peacock|paramount|showtime|starz|amc|freeform|extended|full|premiere|pilot|promo|exclusive|original|originals|red|announcement|launch|main|final|with|starring)$/;
+
 /** "severance season 2" → "severance"; "dark 2017" → "dark". */
 const stripTail = s => s
   .replace(/\b(the\s+)?(complete\s+)?(final\s+)?(season|series|part|volume|chapter)\s*\d*\b/g, '')
@@ -100,7 +103,10 @@ function scoreCandidate(row, showName, year) {
   const lead = stripTail(leadSegment(row.title));
   const bare = dropArticle(name);
   const leadBare = dropArticle(lead);
-  const leadsWithName = leadBare === bare || leadBare.startsWith(bare + ' ');
+  // What follows the name has to be about the trailer. "Special Ops trailer"
+  // starts with "Special" and is a different show.
+  const after = leadBare.startsWith(bare + ' ') ? leadBare.slice(bare.length + 1).split(' ')[0] : '';
+  const leadsWithName = leadBare === bare || FILLER.test(after);
   if (!leadsWithName) {
     return { score: -99, why: [`the title is about "${lead}", not ${showName}`] };
   }
@@ -208,15 +214,18 @@ export async function resolveTrailer({ name, year = null, tmdbId = null }) {
   // different trailers — so which video you got depended on which screen asked.
   const showKey = `${norm(name)}|${year || ''}`.replace(/[^a-z0-9|]+/g, '-').slice(0, 180);
 
+  // A kept answer has to pass today's rules too, or a wrong match stays for a month.
+  const holds = v => !v?.key || v.source !== 'youtube-search' || !v.title
+    || scoreCandidate({ title: v.title, channel: v.channel }, name, year).score > 0;
   const memo = memoGet(showKey);
-  if (memo) return { ...memo, cached: 'memory', ageMs: Date.now() - memo.fetchedAt };
+  if (memo && holds(memo)) return { ...memo, cached: 'memory', ageMs: Date.now() - memo.fetchedAt };
 
   let store = null;
   try { store = getStore({ name: 'trailers', consistency: 'strong' }); } catch { /* Blobs unavailable; memo only */ }
 
   if (store) {
     const hit = await store.get(showKey, { type: 'json' }).catch(() => null);
-    if (hit) {
+    if (hit && holds(hit)) {
       const age = Date.now() - (hit.fetchedAt || 0);
       const ttl = hit.key ? CACHE_MS : MISS_MS;
       if (age < ttl) { memoSet(showKey, hit); return { ...hit, cached: 'blob', ageMs: age }; }
@@ -262,7 +271,8 @@ export default async (req) => {
   });
   return Response.json(out, {
     status: out.error ? 400 : 200,
-    headers: { 'Cache-Control': 'public, max-age=0, s-maxage=3600' },
+    headers: { // "Busy, try later" must not be handed out for the next hour.
+      'Cache-Control': out.reason === 'youtube_rate_limited' ? 'no-store' : 'public, max-age=0, s-maxage=3600' },
   });
 };
 
