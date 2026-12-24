@@ -43,8 +43,12 @@ check('and re-ranking leaves it there', later.name === soon.name && later.i === 
 const slow = await page.evaluate(() => Math.max(0, ...window.__slow.map(s => s[1])));
 check('without freezing', slow < 350, `longest ${Math.round(slow)} ms`);
 const s = await store(); check('what you rate together is kept as together', Object.keys(s.profiles.together.rated).length === 1);
-await page.getByRole('button', { name: 'Undo' }).click();
-check('and can be undone', Object.keys((await store()).profiles.together.rated).length === 0);
+check('the undo pill has gone by itself', await page.locator('[data-undo]').count() === 0);
+// Straight on to the next one, which is what the old bar got in the way of.
+await page.locator(`[data-idx="${later.i}"] button[aria-label="Seen it"]`).click();
+await page.locator(`[data-idx="${later.i}"] button[aria-label="Fine"]`).click();
+await page.locator('[data-undo]').click(); await page.waitForTimeout(500);
+check('and a slip can be undone', Object.keys((await store()).profiles.together.rated).length === 1 && (await here()).name === later.name);
 
 // Saving takes a show out of the feed and puts it on a shelf.
 const mine = await here();

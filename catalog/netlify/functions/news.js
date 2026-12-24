@@ -9,10 +9,10 @@
  */
 import { FEEDS } from '../../src/data/feeds.js';
 
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
+export const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
            '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-const strip = s => (s || '')
+export const strip = s => (s || '')
   .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
   .replace(/<[^>]+>/g, ' ')
   .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(+d))
@@ -60,13 +60,9 @@ function parse(xml, source) {
   }).filter(i => i.title && i.url);
 }
 
-export const handler = async (event) => {
-  const q = (event.queryStringParameters?.q || '').toLowerCase().trim();
-  const only = event.queryStringParameters?.tag;   // 'queer' | 'tv'
-  const limit = Math.min(parseInt(event.queryStringParameters?.limit || '60', 10) || 60, 200);
-  const list = only ? FEEDS.filter(f => f.tag === only) : FEEDS;
-
-  const results = await Promise.all(list.map(async f => {
+/** Every feed asked once, with what each one answered. Goss reads this too. */
+export async function loadFeeds(list = FEEDS) {
+  return Promise.all(list.map(async f => {
     try {
       const res = await fetch(f.url, {
         headers: { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' },
@@ -79,6 +75,13 @@ export const handler = async (event) => {
       return { source: f, ok: false, reason: e.name === 'TimeoutError' ? 'timed out' : e.message, items: [] };
     }
   }));
+}
+
+export const handler = async (event) => {
+  const q = (event.queryStringParameters?.q || '').toLowerCase().trim();
+  const only = event.queryStringParameters?.tag;   // 'queer' | 'tv'
+  const limit = Math.min(parseInt(event.queryStringParameters?.limit || '60', 10) || 60, 200);
+  const results = await loadFeeds(only ? FEEDS.filter(f => f.tag === only) : FEEDS);
 
   let items = results.flatMap(r => r.items);
   if (q) {

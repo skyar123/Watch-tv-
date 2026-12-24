@@ -79,6 +79,11 @@ export async function installLiveApiShim(page, { tmdbKey = process.env.TMDB_API_
     const res = await videos(new Request(route.request().url()));
     await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
   });
+  await page.route('**/api/goss**', async route => {
+    const { default: goss } = await import('../netlify/functions/goss.js');
+    const res = await goss();
+    await route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
+  });
   await page.route('**/api/drops**', async route => {
     const { default: drops } = await import('../netlify/functions/drops.js');
     const res = await drops();
