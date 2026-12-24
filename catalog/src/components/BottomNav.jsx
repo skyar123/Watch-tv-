@@ -8,8 +8,8 @@ import { Clapperboard, Sparkles, Bookmark, Newspaper, Search } from 'lucide-reac
  * 44pt square inside thumb reach, and the header is free to be nothing at all.
  */
 const TABS = [
-  { id: 'feed',    label: 'Feed',    Icon: Clapperboard },
   { id: 'tonight', label: 'Tonight', Icon: Sparkles },
+  { id: 'feed',    label: 'Feed',    Icon: Clapperboard },
   { id: 'mine',    label: 'Mine',    Icon: Bookmark },
   { id: 'news',    label: 'News',    Icon: Newspaper },
   { id: 'search',  label: 'Search',  Icon: Search },

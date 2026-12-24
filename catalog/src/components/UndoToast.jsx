@@ -1,64 +1,49 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Undo2, Heart, X } from 'lucide-react';
 import { useStore, actions } from '../lib/store.js';
 
 /**
- * Undo for the last swipe.
+ * Undo for the last answer.
  *
- * Not optional. A swipe is a flick of the thumb, and "not for me" removes a
- * show from every list for good — the two do not belong together without a way
- * back. It sits above the tab bar for a few seconds and then gets out of the
- * way.
+ * It used to sit for five seconds on top of the feed's own buttons, so rating
+ * one show locked you out of rating the next. Now it is a small pill at the
+ * top, clear of everything you tap, gone in two and a half seconds or the
+ * moment you touch anything else. Only the pill itself takes a touch.
  */
-const WINDOW_MS = 5200;
+export const WINDOW_MS = 2500;
 
 export default function UndoToast() {
-  const v = useStore();
-  const last = v.lastAction;
-  const [now, setNow] = useState(Date.now());
+  const last = useStore().lastAction;
 
   useEffect(() => {
-    if (!last) return;
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
+    if (!last) return undefined;
+    const left = WINDOW_MS - (Date.now() - last.at);
+    if (left <= 0) { actions.clearLastAction(); return undefined; }
+    const t = setTimeout(() => actions.clearLastAction(), left);
+    const away = e => { if (!e.target.closest?.('[data-undo]')) actions.clearLastAction(); };
+    // The tap that caused this is still finishing when the pill appears.
+    const arm = setTimeout(() => window.addEventListener('pointerdown', away, { passive: true }), 0);
+    return () => { clearTimeout(t); clearTimeout(arm); window.removeEventListener('pointerdown', away); };
   }, [last]);
 
-  useEffect(() => {
-    if (!last) return;
-    const t = setTimeout(() => actions.clearLastAction(), WINDOW_MS);
-    return () => clearTimeout(t);
-  }, [last]);
+  if (!last || Date.now() - last.at >= WINDOW_MS) return null;
 
-  if (!last) return null;
-  const left = WINDOW_MS - (now - last.at);
-  if (left <= 0) return null;
-
-  const liked = last.kind === 'save';
+  const liked = last.kind === 'save' || last.kind === 'loved' || last.v === 'loved';
+  const word = last.kind === 'save' ? 'Saved' : last.kind === 'hide' ? 'Hidden'
+    : { loved: 'Loved', fine: 'Fine', meh: 'Meh' }[last.v] || (last.kind === 'loved' ? 'Loved' : 'Seen');
   return (
-    <div
-      className="pointer-events-none fixed inset-x-0 z-40 flex justify-center px-safe"
-      style={{ bottom: 'calc(env(safe-area-inset-bottom) + 4.6rem)' }}
-    >
-      <div className="pointer-events-auto flex max-w-full items-center gap-2 overflow-hidden
-                      rounded-full glass border border-white/15 py-1 pl-3 pr-1 animate-rise">
+    <div className="pointer-events-none fixed inset-x-0 z-40 flex justify-center px-safe"
+         style={{ top: 'calc(env(safe-area-inset-top) + 3.4rem)' }}>
+      <button type="button" data-undo onClick={() => actions.undoLast()}
+              aria-label={`${word} ${last.name}. Undo`}
+              className="tap pointer-events-auto max-w-[76%] gap-1.5 rounded-full glass border border-white/15
+                         px-3 text-[12px] text-haze-200 animate-fade-in active:scale-95">
         <span className={`shrink-0 ${liked ? 'text-mint' : 'text-haze-400'}`}>
-          {liked ? <Heart size={13} fill="currentColor" /> : <X size={13} />}
+          {liked ? <Heart size={12} fill="currentColor" /> : <X size={12} />}
         </span>
-        <span className="min-w-0 truncate text-[12.5px] text-haze-200">
-          {liked ? 'Saved' : 'Hidden'} <span className="text-white">{last.name}</span>
-        </span>
-        <button
-          type="button"
-          onClick={() => actions.undoLast()}
-          className="tap shrink-0 gap-1 rounded-full bg-white/10 px-3 text-[12.5px] font-medium
-                     text-white active:scale-95"
-        >
-          <Undo2 size={13} />Undo
-        </button>
-        {/* A quiet countdown, so the window is visible rather than a surprise. */}
-        <span className="absolute bottom-0 left-0 h-0.5 bg-white/25 transition-none"
-              style={{ width: `${Math.max(0, (left / WINDOW_MS) * 100)}%` }} aria-hidden="true" />
-      </div>
+        <span className="min-w-0 truncate">{word} <span className="text-white">{last.name}</span></span>
+        <span className="flex shrink-0 items-center gap-1 font-semibold text-white"><Undo2 size={12} />Undo</span>
+      </button>
     </div>
   );
 }

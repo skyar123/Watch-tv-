@@ -27,9 +27,7 @@
  * terms require; this only resolves which video to hand that player.
  */
 import { getStore } from '@netlify/blobs';
-
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
-           '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+import { searchYouTube, UA } from '../lib/youtube.js';
 
 const CACHE_MS = 1000 * 60 * 60 * 24 * 30;   // a trailer does not change
 const MISS_MS  = 1000 * 60 * 60 * 24 * 3;    // retry a miss sooner than a hit
@@ -78,6 +76,9 @@ const FILM_SHAPED = /\bmovie\b|\bthe film\b|\bel camino\b/;
  */
 const leadSegment = title => norm(String(title).split(/[|–—:]|\s-\s/)[0]);
 
+/** The words a title may put straight after the show's name. */
+const FILLER = /^(trailer|teaser|first|new|series|s\d+|\d+|hd|4k|uhd|us|uk|usa|on|by|bbc|fx|abc|nbc|cbs|cw|fox|hulu|max|prime|amazon|apple|disney|peacock|paramount|showtime|starz|amc|freeform|extended|full|premiere|pilot|promo|exclusive|original|originals|red|announcement|launch|main|final|with|starring)$/;
+
 /** "severance season 2" → "severance"; "dark 2017" → "dark". */
 const stripTail = s => s
   .replace(/\b(the\s+)?(complete\s+)?(final\s+)?(season|series|part|volume|chapter)\s*\d*\b/g, '')
@@ -102,7 +103,10 @@ function scoreCandidate(row, showName, year) {
   const lead = stripTail(leadSegment(row.title));
   const bare = dropArticle(name);
   const leadBare = dropArticle(lead);
-  const leadsWithName = leadBare === bare || leadBare.startsWith(bare + ' ');
+  // What follows the name has to be about the trailer. "Special Ops trailer"
+  // starts with "Special" and is a different show.
+  const after = leadBare.startsWith(bare + ' ') ? leadBare.slice(bare.length + 1).split(' ')[0] : '';
+  const leadsWithName = leadBare === bare || FILLER.test(after);
   if (!leadsWithName) {
     return { score: -99, why: [`the title is about "${lead}", not ${showName}`] };
   }
@@ -136,38 +140,6 @@ function scoreCandidate(row, showName, year) {
     else if (secs > 420) { score -= 4; why.push(`${row.duration} is too long to be a trailer`); }
   }
   return { score, why };
-}
-
-async function youtubeSearch(query) {
-  // sp=EgIQAQ%3D%3D filters to videos only, which drops channels and playlists.
-  const url = 'https://www.youtube.com/results?search_query=' +
-              encodeURIComponent(query) + '&sp=EgIQAQ%253D%253D';
-  const res = await fetch(url, {
-    redirect: 'manual',
-    headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
-    signal: AbortSignal.timeout(12000),
-  });
-  // A redirect here is the consent/rate-limit wall, not a real answer.
-  if (res.status >= 300 && res.status < 400) throw new Error('youtube_rate_limited');
-  if (!res.ok) throw new Error(`youtube_http_${res.status}`);
-
-  const body = await res.text();
-  const rows = [];
-  const re = /"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"(.*?)"\}\].*?"ownerText":\{"runs":\[\{"text":"(.*?)"/gs;
-  let m;
-  while ((m = re.exec(body)) && rows.length < 20) {
-    const near = body.slice(m.index, m.index + 3000);
-    const d = near.match(/"lengthText":\{"accessibility".*?"simpleText":"([\d:]+)"/);
-    try {
-      rows.push({
-        id: m[1],
-        title: JSON.parse('"' + m[2] + '"'),
-        channel: JSON.parse('"' + m[3] + '"'),
-        duration: d ? d[1] : null,
-      });
-    } catch { /* an unescapable title; skip it rather than fail the search */ }
-  }
-  return rows;
 }
 
 /** oEmbed answers 200 only for a public, embeddable video. No key needed. */
@@ -205,7 +177,7 @@ async function fromYouTube(name, year) {
 
   for (const q of queries) {
     let rows;
-    try { rows = await youtubeSearch(q); }
+    try { rows = await searchYouTube(q); }
     catch (e) {
       if (e.message === 'youtube_rate_limited') throw e;   // do not cache a wall
       continue;
@@ -242,15 +214,18 @@ export async function resolveTrailer({ name, year = null, tmdbId = null }) {
   // different trailers — so which video you got depended on which screen asked.
   const showKey = `${norm(name)}|${year || ''}`.replace(/[^a-z0-9|]+/g, '-').slice(0, 180);
 
+  // A kept answer has to pass today's rules too, or a wrong match stays for a month.
+  const holds = v => !v?.key || v.source !== 'youtube-search' || !v.title
+    || scoreCandidate({ title: v.title, channel: v.channel }, name, year).score > 0;
   const memo = memoGet(showKey);
-  if (memo) return { ...memo, cached: 'memory', ageMs: Date.now() - memo.fetchedAt };
+  if (memo && holds(memo)) return { ...memo, cached: 'memory', ageMs: Date.now() - memo.fetchedAt };
 
   let store = null;
   try { store = getStore({ name: 'trailers', consistency: 'strong' }); } catch { /* Blobs unavailable; memo only */ }
 
   if (store) {
     const hit = await store.get(showKey, { type: 'json' }).catch(() => null);
-    if (hit) {
+    if (hit && holds(hit)) {
       const age = Date.now() - (hit.fetchedAt || 0);
       const ttl = hit.key ? CACHE_MS : MISS_MS;
       if (age < ttl) { memoSet(showKey, hit); return { ...hit, cached: 'blob', ageMs: age }; }
@@ -296,7 +271,8 @@ export default async (req) => {
   });
   return Response.json(out, {
     status: out.error ? 400 : 200,
-    headers: { 'Cache-Control': 'public, max-age=0, s-maxage=3600' },
+    headers: { // "Busy, try later" must not be handed out for the next hour.
+      'Cache-Control': out.reason === 'youtube_rate_limited' ? 'no-store' : 'public, max-age=0, s-maxage=3600' },
   });
 };
 

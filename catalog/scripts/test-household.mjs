@@ -71,13 +71,13 @@ const raw = p => p.evaluate(() => JSON.parse(localStorage.getItem('tonight:v2') 
 console.log('\nthe first phone is asked who is holding it');
 const A = await open(BASE);
 check('it asks before showing a feed',
-      await A.locator('text=Who has this phone?').count() === 1);
+      await A.locator('text=Who is watching?').count() === 1);
 const names = await A.locator('button').filter({ hasText: /Skylar|Anja/ }).count();
 check('and offers both people', names >= 2, `${names} choices`);
 await A.screenshot({ path: 'shots/26-first-run.png' });
 
 await A.locator('button').filter({ hasText: 'Skylar' }).first().click();
-await A.waitForSelector('.feed-card', { timeout: 30000 });
+await A.getByRole('heading', { name: 'What are we watching?' }).waitFor({ timeout: 30000 });
 const a1 = await raw(A);
 check('choosing is remembered', a1.active === 'p1' && a1.introSeen === true);
 check('and a household exists without anyone creating one', Boolean(a1.household), a1.household);
@@ -88,10 +88,10 @@ const b1 = await raw(B);
 check('the second phone joined on open', b1.household === a1.household, b1.household);
 check('it was told so', await B.locator('text=/joined household/').count() === 1);
 check('and it still asks who THIS phone is',
-      await B.locator('text=Who has this phone?').count() === 1);
+      await B.locator('text=Who is watching?').count() === 1);
 
 await B.locator('button').filter({ hasText: 'Anja' }).first().click();
-await B.waitForSelector('.feed-card', { timeout: 30000 });
+await B.getByRole('heading', { name: 'What are we watching?' }).waitFor({ timeout: 30000 });
 const b2 = await raw(B);
 check('the second phone is the other person', b2.active === 'p2');
 check('and the two phones are in the same household', b2.household === a1.household);
@@ -104,7 +104,7 @@ console.log('\nasked once, not every time');
 await B.reload({ waitUntil: 'domcontentloaded' });
 await B.waitForTimeout(2000);
 check('a reload goes straight to the app',
-      await B.locator('text=Who has this phone?').count() === 0);
+      await B.locator('text=Who is watching?').count() === 0);
 
 console.log(`\n${fails ? `${fails} failure(s)` : 'one link, two people, nothing lost between them'}`);
 await browser.close();

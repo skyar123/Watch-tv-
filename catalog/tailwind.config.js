@@ -13,6 +13,8 @@ export default {
       fontFamily: {
         sans: ['-apple-system', 'BlinkMacSystemFont', 'SF Pro Text', 'Inter', 'system-ui', 'sans-serif'],
       },
+      // Used all over and not one of Tailwind's steps, so it silently became solid white.
+      opacity: { 12: '0.12' },
       spacing: {
         // Notch and home indicator. Used everywhere, so it lives here.
         'safe-t': 'env(safe-area-inset-top)',

@@ -4,28 +4,42 @@ import Sheet from './components/Sheet.jsx';
 import ShowDetail from './components/ShowDetail.jsx';
 import FirstRun from './components/FirstRun.jsx';
 import FeedScreen from './screens/FeedScreen.jsx';
-import TonightScreen from './screens/TonightScreen.jsx';
+import DecideScreen from './screens/DecideScreen.jsx';
 import MineScreen from './screens/MineScreen.jsx';
 import NewsScreen from './screens/NewsScreen.jsx';
 import SearchScreen from './screens/SearchScreen.jsx';
 import SettingsScreen from './screens/SettingsScreen.jsx';
 import TeachScreen from './screens/TeachScreen.jsx';
+import RateScreen from './screens/RateScreen.jsx';
+import TasteOffer from './components/TasteOffer.jsx';
+import { learnTags, ratingsOf } from './lib/tags.js';
+import { tasteFromUrl } from './lib/tasteLink.js';
 import { fetchShow } from './lib/tvmaze.js';
 import { loadCatalogue, loadDelta, applyDelta } from './lib/catalogue.js';
 import { loadVotes } from './lib/votes.js';
+import { loadBrain, buildAffinity } from './lib/brain.js';
+import { subscribedIds } from './lib/services.js';
 import { loadCast } from './lib/cast.js';
 import { adoptFromUrl } from './lib/household.js';
 import { buildBaseline } from './lib/taste.js';
 import { buildKinship } from './lib/kinship.js';
 import { loadRepresentation } from './lib/representation.js';
-import { rankCatalogue, rankTogetherCatalogue, appetiteOf, describeCommonGround } from './lib/rank.js';
+import { rankCatalogue, rankTogetherCatalogue, scoreCandidate, worthScoring, appetiteOf, describeCommonGround, makersOf } from './lib/rank.js';
 import { REPRESENTATION, ENDINGS, CONTENT } from './data/curated.js';
 import { refresh } from './lib/api.js';
-import { useStore, providerChanges, getRaw, view, TOGETHER } from './lib/store.js';
+import { isFinished } from './lib/derive.js';
+import { useStore, providerChanges, getRaw, view, TOGETHER, minds } from './lib/store.js';
 import { buildTaste } from './lib/taste.js';
 import { installSync } from './lib/sync.js';
 import ProfileBar from './components/ProfileBar.jsx';
 import UndoToast from './components/UndoToast.jsx';
+
+/** Everything the ranker needs to know about one person's loves. */
+function personal(taste, profile) {
+  const loved = taste.signals.filter(s => s.w >= 1);
+  return { affinity: buildAffinity(taste.signals), makers: makersOf(loved.map(s => s.show)),
+           tagModel: learnTags(ratingsOf(profile), profile.taste?.tags) };
+}
 
 /**
  * The shell. Tab state lives here; each screen owns its own data.
@@ -35,13 +49,21 @@ import UndoToast from './components/UndoToast.jsx';
  * phone connection is rude.
  */
 export default function App() {
-  const [tab, setTab] = useState('feed');
+  const [tab, setTab] = useState(() => getRaw().startTab || 'tonight');
   const [pool, setPool] = useState([]);
   const [poolMeta, setPoolMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);      // { show, enriched }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [teachOpen, setTeachOpen] = useState(false);
+  const [rateOpen, setRateOpen] = useState(false);
+  const [offer, setOffer] = useState(null);            // a taste carried in the link
+  useEffect(() => {
+    const look = () => { const t = tasteFromUrl(); if (t) setOffer(t); };
+    look();
+    window.addEventListener('hashchange', look);
+    return () => window.removeEventListener('hashchange', look);
+  }, []);
   const [detailShows, setDetailShows] = useState({});   // key -> full show, for taste
   const [reshuffle, setReshuffle] = useState(0);        // manual 'show me others'
   const state = useStore();
@@ -53,6 +75,23 @@ export default function App() {
   // rep: taste features, so it has to be in before the first ranking.
   const [repReady, setRepReady] = useState(false);
   useEffect(() => { loadRepresentation().finally(() => setRepReady(true)); }, []);
+
+  // The map of which shows are alike. Ranks without it, re-ranks when it lands.
+  const [brain, setBrain] = useState(0);
+  const [brainIn, setBrainIn] = useState(false);
+  useEffect(() => { loadBrain().then(r => setBrain(r.count)).finally(() => setBrainIn(true)); }, []);
+
+  const [votesIn, setVotesIn] = useState(false);
+  /**
+   * Rank once, when everything that decides the order is here.
+   *
+   * It used to rank on the first piece to arrive and again for each one after,
+   * so the feed dealt itself five different hands in the first few seconds. The
+   * timer is for a phone on a bad signal: something is better than a spinner.
+   */
+  const [late, setLate] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setLate(true), 9000); return () => clearTimeout(t); }, []);
+  const settled = late || (brainIn && votesIn && repReady && poolMeta?.loaded === 'all');
 
   const loadPool = useCallback(async () => {
     setLoading(true);
@@ -72,38 +111,32 @@ export default function App() {
        */
       loadVotes().then(r => {
         if (r.ok) setPoolMeta(m => ({ ...m, votes: r.count }));
-      });
+      }).finally(() => setVotesIn(true));
       // Billed leads, for the Female-led collection. Same deal: a side file
       // that lands when it lands rather than something the feed waits on.
       loadCast().then(r => {
         if (r.ok) setPoolMeta(m => ({ ...m, cast: r.count }));
       });
 
-      const { shows: baked } = await loadCatalogue((shows, meta) => {
-        buildBaseline(shows);       // what television looks like, recomputed as the pool grows
-        setPool(shows);
-        setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast }));
+      /**
+       * What changed since the build: TVmaze's nightly delta, folded into the
+       * full list before it is ranked. It used to land afterwards and cause the
+       * whole order to be worked out a second time. It gets a moment, not a veto.
+       */
+      const deltaP = loadDelta();
+      await loadCatalogue(async (shows, meta) => {
+        let delta = null;
+        if (meta.loaded === 'all') {
+          delta = await Promise.race([deltaP, new Promise(r => setTimeout(() => r(null), 2500))]);
+        }
+        const d = delta?.shows?.length ? applyDelta(shows, delta) : null;
+        const now = d && (d.updated || d.added) ? d.shows : shows;
+        buildBaseline(now);         // what television looks like, recomputed as the pool grows
+        setPool(now);
+        setPoolMeta(m => ({ ...meta, votes: m?.votes, cast: m?.cast,
+          ...(d ? { delta: { updated: d.updated, added: d.added, at: delta.updatedAt } } : {}) }));
         setLoading(false);
       });
-
-      /**
-       * Then catch up on whatever changed since the build.
-       *
-       * The index is baked, so it ages. TVmaze publishes the exact delta for
-       * the whole database in one request, a scheduled function collects it
-       * nightly, and this folds it in. Last, and never blocking: the feed is
-       * already running by the time it lands, and a stale catalogue is a
-       * perfectly good catalogue.
-       */
-      const delta = await loadDelta();
-      if (delta?.shows?.length) {
-        const { shows: fresh, updated, added } = applyDelta(baked, delta);
-        if (updated || added) {
-          buildBaseline(fresh);
-          setPool(fresh);
-          setPoolMeta(m => ({ ...m, delta: { updated, added, at: delta.updatedAt } }));
-        }
-      }
     } catch (e) {
       setPool([]);
       setPoolMeta({ error: e.message });
@@ -155,12 +188,14 @@ export default function App() {
     const out = [];
     for (const [key, eps] of Object.entries(state.watched || {})) {
       const show = showsByKey.get(key);
-      if (!show?.episodes) continue;
-      const total = show.episodes.filter(e => e.type === 'regular').length;
-      if (total && Object.keys(eps).length / total >= 0.9) out.push(show);
+      if (!show || !isFinished(show, eps)) continue;
+      out.push({ show, loved: Boolean(state.saved?.[key]?.loved) });
     }
-    return out.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
-  }, [state.watched, showsByKey]);
+    // Loved first. "Seen it" used to be skipped entirely here, because it has
+    // no episode list, so this only ever ran for people who ticked episodes.
+    return out.sort((a, b) => b.loved - a.loved || (b.show.weight ?? 0) - (a.show.weight ?? 0))
+      .slice(0, 5).map(x => x.show);
+  }, [state.watched, state.saved, showsByKey]);
 
   const [kinship, setKinship] = useState(new Map());
   const kinshipFor = useRef('');
@@ -184,17 +219,19 @@ export default function App() {
   const appetite = useMemo(() => appetiteOf(state, showsByKey), [state.watched, showsByKey]);
 
   /** The languages this person actually watches in. */
-  const languages = useMemo(() => new Set(
-    Object.keys(state.watched || {})
+  const englishOnly = state.isTogether ? (state.others || []).some(p => p.taste?.englishOnly)
+    : Boolean(state.taste?.englishOnly);
+  const languages = useMemo(() => new Set(englishOnly ? ['English'] :
+    [...Object.keys(state.watched || {}), ...Object.keys(state.saved || {})]
       .map(k => showsByKey.get(k)?.language).filter(Boolean),
-  ), [state.watched, showsByKey]);
+  ), [state.watched, state.saved, showsByKey, englishOnly]);
 
   const taste = useMemo(
     () => buildTaste(state, showsByKey),
     // Taste is built from saves, finishes and hides. Rebuilding it because a
     // card scrolled past would churn the feed for no gain.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [showsByKey, state.profileId, state.saved, state.watched, state.notForMe, state.taste],
+    [showsByKey, state.profileId, state.saved, state.watched, state.notForMe, state.rated, state.taste],
   );
 
   /**
@@ -210,17 +247,14 @@ export default function App() {
   const orderKey = useMemo(() => [
     state.profileId,
     state.isTogether ? 'together' : 'solo',
-    pool.length,
-    showsByKey.size,
-    Object.keys(state.watched).length,
-    JSON.stringify(state.taste?.explicit || {}),
+    pool.length, settled,
+    Object.keys(state.watched).length, Object.keys(state.rated || {}).length,
+    Math.floor(Object.keys(state.notForMe).length / 3),
+    JSON.stringify(state.taste?.explicit || {}), englishOnly,
     reshuffle,
-    // Kinship arrives asynchronously and is genuinely new information rather
-    // than something you just told it, so it earns a rebuild. Same for the
-    // representation index.
-    kinship.size,
-    repReady,
-  ].join('|'), [state, pool.length, showsByKey.size, reshuffle, kinship.size, repReady]);
+    // Which services you pay for decides what you can actually watch.
+    (state.services || []).join(','),
+  ].join('|'), [state, pool.length, reshuffle, settled, englishOnly]);
 
   /**
    * Swipes are deliberately NOT in orderKey.
@@ -244,6 +278,8 @@ export default function App() {
   const pendingLessons = Math.max(0, learnedSince - learnedAtBuild);
 
   const [ranked, setRanked] = useState([]);
+  /** Which person, and which shuffle, the list above was built for. */
+  const [rankedFor, setRankedFor] = useState('');
 
   /**
    * The ranker reads these, but a change to them must not itself rebuild the
@@ -251,44 +287,70 @@ export default function App() {
    * dependency put every swipe straight back into reshuffling the feed by the
    * back door. Refs keep the values current and the rebuild explicit.
    */
+  const split = useRef(null);
   const live = useRef({ taste, kinship, appetite, languages });
   live.current = { taste, kinship, appetite, languages };
 
   useEffect(() => {
-    if (!pool.length) { setRanked([]); return; }
+    if (!pool.length || !settled) return;
     const s = getRaw();
     const v = view(s);
-    const { taste: t, kinship: k, appetite: a, languages: langs } = live.current;
+    const { kinship: k, languages: langs } = live.current;
+    const who = minds(s);
     const shared = {
       seen: v.seen, notForMe: v.notForMe, watched: v.watched,
       hideUnavailable: v.hideUnavailable, languages: langs,
+      mineIds: subscribedIds(v.services),
       // Providers are only known for shows the feed has already enriched, so
       // this is a bonus where we have it rather than a filter we pretend to.
       availabilityFor: () => ({ known: false, onMine: [] }),
     };
 
-    if (v.isTogether) {
-      const people = (v.others || []).map(p => ({
-        id: p.id, name: p.name,
-        taste: buildTaste(p, showsByKey),
-        kinship: k,
-        appetite: appetiteOf(p, showsByKey),
-      }));
-      setRanked(rankTogetherCatalogue(pool, people, shared)
-        .map(r => ({ ...r.show, _why: r.reason, _terms: r.terms,
-                     _warnings: r.warnings, _confidence: r.confidence })));
-      setLearnedAtBuild(Object.keys(v.saved).length + Object.keys(v.notForMe).length);
-      return;
+    // The long tail never changes order, so it is copied once and not per rating.
+    const id = `${v.profileId}|${[...langs].join()}`;
+    if (split.current?.pool !== pool || split.current.id !== id) {
+      const { near, far } = worthScoring(pool, { ...v.watched, ...v.saved }, langs);
+      split.current = { pool, id, near, tail: far.map(x => ({ ...x, _score: -999 })) };
     }
+    const { near, tail } = split.current;
 
-    setRanked(rankCatalogue(pool, { ...shared, taste: t, kinship: k, appetite: a })
-      .map(r => ({ ...r.show, _why: r.reason, _terms: r.terms, _warnings: r.warnings,
-                   _confidence: r.confidence, _explore: r.explore })));
+    // In slices, so rating a card never freezes the one sliding in after it.
+    let dead = false;
+    const spread = async step => {
+      for (let i = 0; i < near.length && !dead; i += 250) {
+        step(near.slice(i, i + 250));
+        await new Promise(r => setTimeout(r, 0));
+      }
+      return !dead;
+    };
+    const land = rows => {
+      setRankedFor(`${v.profileId}|${reshuffle}`);
+      setRanked(rows.map(r => ({ ...r.show, _why: r.reason, _terms: r.terms, _score: r.total,
+        _warnings: r.warnings, _confidence: r.confidence, _explore: r.explore,
+        ...(r.per && { _per: Object.fromEntries(r.per.map(x => [x.person.id, x.s.total])) }) })).concat(tail));
+    };
+    const people = who.map(p => {
+      const taste = buildTaste(p, showsByKey);
+      return { id: p.id, name: p.name, taste, kinship: k,
+               appetite: appetiteOf(p, showsByKey), ...personal(taste, p) };
+    });
+    (async () => {
+      if (v.isTogether) {
+        const rows = [];
+        if (!await spread(some => rows.push(...rankTogetherCatalogue(some, people, shared)))) return;
+        land(rows.sort((x, y) => y.total - x.total));
+      } else {
+        const ctx = { ...shared, ...people[0] }, scores = new Map();
+        if (!await spread(some => some.forEach(x => scores.set(x, scoreCandidate(x, ctx))))) return;
+        land(rankCatalogue(near, ctx, { scores }));
+      }
+    })();
     setLearnedAtBuild(Object.keys(v.saved).length + Object.keys(v.notForMe).length);
+    return () => { dead = true; };
     // orderKey is the complete list of things that may reorder the feed.
     // Everything else the ranker needs is read from `live` at build time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderKey, pool, showsByKey]);
+  }, [orderKey, pool]);
 
   /** Where the two of you agree, and where you do not. Only in Together. */
   const household = useMemo(() => {
@@ -328,15 +390,19 @@ export default function App() {
       <main className={tab === 'feed' ? '' : 'pb-24'}>
         {tab === 'feed' && (
           <FeedScreen
-            shows={ranked} meta={poolMeta} loading={loading}
-            onOpen={openDetail} onRefresh={hardRefresh}
+            shows={ranked} rankedFor={rankedFor} paused={Boolean(detail || rateOpen || teachOpen || settingsOpen || offer)} meta={poolMeta} loading={loading}
+            onOpen={openDetail} onRefresh={() => setReshuffle(n => n + 1)} onRate={() => setRateOpen(true)}
             pendingLessons={pendingLessons}
             onRerank={() => setReshuffle(n => n + 1)}
           />
         )}
         {tab === 'tonight' && (
-          <TonightScreen pool={pool} ranked={ranked} taste={taste} onOpen={openDetail}
-                         household={household} />
+          <DecideScreen pool={pool} ranked={ranked} taste={taste} onOpen={openDetail}
+                        household={household} languages={languages}
+                        pendingLessons={pendingLessons}
+                        onRerank={() => setReshuffle(n => n + 1)}
+                        onTeach={() => setTeachOpen(true)} onRate={() => setRateOpen(true)}
+                        onSettings={() => setSettingsOpen(true)} />
         )}
         {tab === 'mine' && (
           <MineScreen pool={pool} onOpen={openDetail} changes={changes} taste={taste}
@@ -353,6 +419,29 @@ export default function App() {
 
       <BottomNav tab={tab} onChange={setTab} badge={{ mine: leavingCount }} />
 
+
+      <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Settings" peek={0.9}>
+        <SettingsScreen onClose={() => setSettingsOpen(false)} taste={taste}
+                        onTeach={() => { setSettingsOpen(false); setTeachOpen(true); }}
+                        onRate={() => { setSettingsOpen(false); setRateOpen(true); }}
+                        onTaste={t => { setSettingsOpen(false); setOffer(t); }} catalogue={pool} />
+      </Sheet>
+
+      <Sheet open={rateOpen} onClose={() => { setRateOpen(false); setReshuffle(n => n + 1); }}
+             title="Does it know you?" peek={0.96}>
+        {rateOpen && <RateScreen catalogue={pool} onOpen={openDetail}
+                                 onClose={() => { setRateOpen(false); setReshuffle(n => n + 1); }} />}
+      </Sheet>
+
+      <Sheet open={Boolean(offer)} onClose={() => setOffer(null)} title="Load your taste" peek={0.8}>
+        {offer && <TasteOffer taste={offer} pool={pool}
+                              onDone={() => { setOffer(null); setReshuffle(n => n + 1); setTab('tonight'); }} />}
+      </Sheet>
+
+      <Sheet open={teachOpen} onClose={() => setTeachOpen(false)} title="Tell it what you like" peek={0.94}>
+        <TeachScreen catalogue={pool} onClose={() => { setTeachOpen(false); setReshuffle(n => n + 1); }} />
+      </Sheet>
+
       <Sheet
         open={Boolean(detail)}
         onClose={() => setDetail(null)}
@@ -368,17 +457,9 @@ export default function App() {
                sheet. openDetail already handles a partial record by fetching
                the full one, which is exactly the shape a credit gives us. */
             onOpenShow={openDetail}
+            catalogue={pool}
           />
         )}
-      </Sheet>
-
-      <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Settings" peek={0.9}>
-        <SettingsScreen onClose={() => setSettingsOpen(false)} taste={taste}
-                        onTeach={() => { setSettingsOpen(false); setTeachOpen(true); }} />
-      </Sheet>
-
-      <Sheet open={teachOpen} onClose={() => setTeachOpen(false)} title="Tell it what you like" peek={0.94}>
-        <TeachScreen catalogue={pool} onClose={() => setTeachOpen(false)} />
       </Sheet>
     </div>
   );

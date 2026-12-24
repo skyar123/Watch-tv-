@@ -18,7 +18,7 @@ you choose. This is only the choosing part.
 | **Does it get good, and when?** | Per-season sparklines from per-episode ratings: *"Season 1 starts slow and clicks at episode 5"*, with the arithmetic behind it. |
 | **Where am I in it?** | Episode tracker, next episode, next air date. Stored on the phone. |
 | **What leaves soon?** | Provider sets are recorded and diffed, client-side on every lookup and nightly on the server. |
-| **What tonight?** | Seven moods, each a predicate over real fields, each pick stating the reason it was picked. |
+| **What tonight?** | Choose between two posters a few times and get one answer, with the reason, the catch, the trailer, reviews and where it is. Under it, seven moods, each a predicate over real fields, each pick stating the reason it was picked. |
 | **What next?** | Recommendations that name the show they came from. Never a bare score. |
 | **Is it OK for a kid?** | Judged on content, not the certificate — and it says "not checked" when nobody has checked. |
 | **Queer and disability representation** | First-class tags with a note on why each show qualifies. Hand-written, because no API can tell you whether a character matters to the plot. |
@@ -54,7 +54,31 @@ it keeps its own list, but reads both of you for filtering — services are the
 union, because you watch on one screen and either subscription works, and
 anything either of you has hidden stays hidden.
 
-The feed is ordered by a taste model learned from what each person does,
+### How it decides
+
+Three things, each measured, and each checked against ratings it had not seen.
+
+1. **A map of television** (`src/lib/brain.js`). 28,732 shows placed by who loves what together, from 1.5 million
+   ratings, plus what the synopsis means. It finds your part of television. On 180 viewers it was not built from,
+   one hidden favourite each, the ranker puts it in the top 50 for 27% of them. Without the map that was 13%.
+2. **What a show is like** (`src/lib/tags.js`). 25 plain tags: warm, cynical, a lone genius, case of the week. Each
+   rating (loved, fine, meh) relearns a weight for every one. This is what orders shows *inside* your
+   neighbourhood, which the map cannot do.
+3. **Tonight** (`src/lib/decide.js`). Each either/or updates every show on a shortlist of 60, because picking one
+   says something about everything like it. Seven taps at most.
+
+**The rating round** (`src/lib/learn.js`) asks about shows you have probably seen and it is unsure of, guesses before
+you answer, and keeps score. "What it knows" lists every weight, what it rests on, and buttons to overrule it.
+
+**A private taste link.** `/#taste=...` carries ratings into a phone. The part after `#` is never sent to a server
+and nothing personal is in this repository. Once loaded, household sync then keeps a copy in this site's own storage, behind the household code. Settings, Import takes a taste file too.
+
+**YouTube.** Trailers, spoiler-light reviews and new trailers from 18 channels work with no key. Set
+`YOUTUBE_API_KEY` on the site and the new trailers come from the official API instead.
+
+Rebuilding the data: [scripts/brain](scripts/brain/README.md).
+
+The feed is ordered by all of that and by a label model learned from what each person does,
 over the features the data actually has: genre, runtime band, era, network,
 status, language, and the hand-checked representation tags.
 
@@ -79,7 +103,7 @@ dramas out of six, because AMC is 0.07% of the catalogue and drama is 31% of
 it. A single sighting is still capped: one obscure network is a hint, not a
 personality.
 
-It never shows a score. Every weight traces back to the shows that produced it:
+Every weight traces back to the shows that produced it:
 
 > *queer stories and sports, like Heartstopper and Ted Lasso*
 >
@@ -222,6 +246,26 @@ that bug hid the app's own "TMDB key not set" behind a generic network error.
   the scroll, or scrolling up would throw the sheet away.
 
 ### The feed
+
+**For you.** The feed is up to 150 shows, not the catalogue in order (`src/lib/foryou.js`):
+only services you pay for, already out, well liked or hand picked, and spread out
+so similar shows do not run together. It opens on both of you. Rating a card
+re-orders what comes later and never what is on screen. The grid still holds everything.
+
+**Saved** shows leave the feed and the grid, and wait in Mine on one of a dozen
+shelves (`src/lib/shelves.js`): Warm and funny, Heavy drama, Hospital shows.
+
+**Opening quickly.** The next 14 cards are kept on the phone (`src/lib/deck.js`), so
+a return visit shows one at once while the catalogue loads. One YouTube player
+serves the whole feed (`TrailerLayer.jsx`).
+
+**Hand picks.** `scripts/brain/picks.txt` has a line and a strength for 173 shows,
+baked by `picks.mjs`. The strength is only a nudge: larger values made held-out
+viewers' results worse, which `eval-brain.mjs --picks a,b,c` will show you.
+
+**Where a show is** is worked out from who made it ("On Netflix") or where its
+channel usually streams ("Usually on Hulu"). A `TMDB_API_KEY` replaces that with live listings.
+
 
 Full-screen scroll-snap (`y mandatory` + `scroll-snap-stop: always`, verified to
 land exactly on card boundaries). The active card is computed from the scroll

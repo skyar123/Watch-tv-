@@ -68,6 +68,13 @@ check('one show saved', Object.keys(saved).length === 1, Object.values(saved).ma
 check('it is the card that was on screen', Object.values(saved)[0]?.name === toSave, toSave);
 check('recorded as a swipe, not a tap', Object.values(saved)[0]?.viaSwipe === true);
 
+console.log('the undo pill stays out of the way');
+{
+  const pill = await page.locator('[data-undo]').boundingBox();
+  const hits = await page.$$eval('.feed-rail, nav', els => els.map(e => e.getBoundingClientRect()).map(r => [r.top, r.bottom]));
+  check('it covers no rating button', hits.every(([t, b]) => pill.y + pill.height < t || pill.y > b), `pill ends at ${Math.round(pill.y + pill.height)}`);
+}
+
 console.log('undo puts it back');
 await page.locator('button', { hasText: 'Undo' }).first().click();
 await page.waitForTimeout(400);
@@ -87,6 +94,29 @@ await page.locator('button', { hasText: 'Undo' }).first().click();
 await page.waitForTimeout(600);
 check('hide reversed', Object.keys((await profile()).notForMe || {}).length === 0);
 check('the show is back at the top', (await topCard()) === toHide, await topCard());
+
+console.log('it leaves when you do anything else, or on its own');
+{
+  const act = page.locator('.feed-rail button[aria-label*="ave"]').first();
+  await act.click();
+  await page.waitForSelector('[data-undo]');
+  await page.waitForTimeout(100);
+  await page.mouse.click(200, 520);
+  await page.waitForTimeout(150);
+  check('one touch elsewhere dismisses it', await page.locator('[data-undo]').count() === 0);
+  await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('tonight:v2')); s.profiles[s.active].saved = {}; localStorage.setItem('tonight:v2', JSON.stringify(s)); });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.feed-card', { timeout: 30000 });
+  await page.waitForTimeout(1500);
+  await page.locator('.feed-rail button[aria-label*="ave"]').first().click();
+  await page.waitForSelector('[data-undo]');
+  await page.waitForTimeout(2800);
+  check('untouched, it is gone within three seconds', await page.locator('[data-undo]').count() === 0);
+  await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('tonight:v2')); s.profiles[s.active].saved = {}; localStorage.setItem('tonight:v2', JSON.stringify(s)); });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.feed-card', { timeout: 30000 });
+  await page.waitForTimeout(1500);
+}
 
 console.log('a vertical drag scrolls and does NOT swipe');
 const savedBefore = Object.keys((await profile()).saved || {}).length;

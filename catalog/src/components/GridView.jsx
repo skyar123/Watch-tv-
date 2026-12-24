@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, BookmarkCheck, X, Check, SlidersHorizontal } from 'lucide-react';
 import { ageOf } from '../lib/rank.js';
-import { STREAMERS, MINE } from '../lib/services.js';
+import { STREAMERS, MINE, ALL } from '../lib/services.js';
 import { COLLECTIONS } from '../lib/collections.js';
 import { ratingOf } from '../lib/votes.js';
 
@@ -24,12 +24,9 @@ import { ratingOf } from '../lib/votes.js';
  * you would never watch teaches the model faster than anything else in the
  * app, and doing that ten times in the feed means ten full-screen swipes.
  *
- * Only the rows near the viewport are real. The first version rendered all
- * 457 tiles, which is 457 <img> elements and several thousand nodes on a
- * phone, and a grid that stutters while it scrolls is not a faster way to
- * look at anything. Rows further away are a plain box of exactly the same
- * height, so the scrollbar, the scroll position and the row geometry are all
- * unchanged and nothing has to be measured twice.
+ * Only the rows near the viewport exist. The rest is padding of exactly the
+ * same height, so the scrollbar and the row geometry are unchanged however long
+ * the list is.
  */
 const GAP_PX = 8;          // matches gap-2
 const COLUMNS = 2;
@@ -73,12 +70,13 @@ export default function GridView({
     };
   }, [scrollRef]);
 
+  const rows = Math.ceil(shows.length / COLUMNS);
   // Before the first measurement, render a screenful so there is never a blank
   // grid waiting on a layout pass.
   const [firstRow, lastRow] = geom.rowH
-    ? [Math.floor(geom.top / geom.rowH) - WINDOW_ROWS,
-       Math.ceil((geom.top + geom.height) / geom.rowH) + WINDOW_ROWS]
-    : [0, WINDOW_ROWS * 2];
+    ? [Math.min(Math.max(0, rows - 1), Math.max(0, Math.floor(geom.top / geom.rowH) - WINDOW_ROWS)),
+       Math.min(rows - 1, Math.ceil((geom.top + geom.height) / geom.rowH) + WINDOW_ROWS)]
+    : [0, Math.min(rows - 1, WINDOW_ROWS)];
 
   return (
     <div
@@ -89,29 +87,23 @@ export default function GridView({
       // two round buttons on the other, and at 4.25rem the first row of tiles
       // sat underneath all of them.
       style={{
-        paddingTop: 'calc(env(safe-area-inset-top) + 5.75rem)',
+        paddingTop: 'calc(env(safe-area-inset-top) + 4.5rem)',
         paddingBottom: 'calc(env(safe-area-inset-bottom) + 5.5rem)',
       }}
     >
       {/* Collections first: they are ways of deciding, and a service is not. */}
       <CollectionRow counts={collections} active={activeCollection} onPick={onCollection} />
-      {services.length > 0 && (
-        <ServiceRow
+      <ServiceRow
           services={services} active={activeService} onPick={onService}
           subscribed={subscribed} onToggleService={onToggleService} mineCount={mineCount}
-        />
-      )}
-      <div ref={gridRef} className="grid grid-cols-2 gap-2">
-        {shows.map((show, i) => {
-          const row = Math.floor(i / COLUMNS);
-          if (row < firstRow || row > lastRow) {
-            // Same height, no image, no work. aria-hidden because a screen
-            // reader must not announce a placeholder as a show.
-            return (
-              <div key={show.key} className="aspect-[2/3] w-full rounded-xl bg-ink-900"
-                   aria-hidden="true" />
-            );
-          }
+      />
+      {/* Off-screen rows are padding, not elements. A box for each of 82,000
+          shows is what made this button hang the phone. */}
+      <div ref={gridRef} className="grid grid-cols-2 gap-2"
+           style={{ paddingTop: firstRow * geom.rowH,
+                    paddingBottom: Math.max(0, rows - 1 - lastRow) * geom.rowH }}>
+        {shows.slice(firstRow * COLUMNS, (lastRow + 1) * COLUMNS).map((show, k) => {
+          const i = firstRow * COLUMNS + k;
           return (
             <Tile
               key={show.key}
@@ -306,7 +298,8 @@ function ServiceRow({ services, active, onPick, subscribed, onToggleService, min
           ))
         ) : (
           <>
-            <Chip active={!active} onClick={() => onPick?.(null)}>Everything</Chip>
+            <Chip active={!active} onClick={() => onPick?.(null)}>For you</Chip>
+            <Chip active={active === ALL} onClick={() => onPick?.(active === ALL ? null : ALL)}>Everything</Chip>
             {mine.size > 0 && (
               <Chip active={active === MINE} yours
                     onClick={() => onPick?.(active === MINE ? null : MINE)}
@@ -418,7 +411,7 @@ function CollectionRow({ counts, active, onPick }) {
       <p className="pb-1 text-[11px] leading-snug text-haze-400">
         {current
           ? current.blurb
-          : 'No collection selected. The grid is showing the whole catalogue, ranked for you.'}
+          : 'Your picks, from the services you pay for. Tap Everything for the whole catalogue.'}
       </p>
     </div>
   );

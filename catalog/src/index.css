@@ -90,28 +90,29 @@
   /* The direction lives here too, not as a `flex-col` utility on the element.
      Tailwind's utilities layer outranks this one, so a `flex-col` class would
      win over the landscape rule below and the rail would stay stacked. */
-  .feed-rail {
-    flex-direction: column;
-    bottom: calc(env(safe-area-inset-bottom) + 8rem);
+  /* Top to bottom: room for the header, the whole 16:9 trailer, the words, the
+     buttons, the tab bar. Sideways, the picture moves beside the words. */
+  .feed-body {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    padding-top: calc(env(safe-area-inset-top) + 3.75rem);
+    padding-bottom: calc(env(safe-area-inset-bottom) + 4.25rem);
   }
-
+  .trailer-frame > * { width: 100%; height: 100%; }
+  .feed-media { aspect-ratio: 16 / 9; width: 100%; }
+  .feed-rail {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.5rem 1rem;
+  }
   @media (max-height: 560px) {
-    .feed-rail {
-      flex-direction: row;
-      right: 0;
-      left: 0;
-      justify-content: center;
-      gap: 1.25rem;
-      /* Above the bottom nav, which is about 4rem tall plus the inset. */
-      bottom: calc(env(safe-area-inset-bottom) + 4.5rem);
+    .feed-body {
+      grid-template-columns: 44% minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
     }
-    .feed-caption {
-      margin-right: 0;
-      /* Clear of the rail AND the bottom nav underneath it. */
-      margin-bottom: 7.5rem;
-    }
-    /* Two lines of summary is a paragraph when the screen is 393px tall. */
-    .feed-caption .line-clamp-2 { display: none; }
+    .feed-media { grid-row: 1 / 3; align-self: center; }
+    .feed-text { padding-top: 0; }
   }
 
   .feed-card {

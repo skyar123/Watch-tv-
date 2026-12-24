@@ -52,8 +52,8 @@ apiCalls = [];
 
 const tiles = page.locator('img.no-drag');
 const tileCount = await page.evaluate(() =>
-  document.querySelectorAll('.grid.grid-cols-2 > *').length);
-check('the whole ranked list is laid out', tileCount > 100, `${tileCount} rows of grid`);
+  Number(document.body.innerText.match(/(\d+) shows/)?.[1] || 0));
+check('the whole ranked list is laid out', tileCount > 100, `${tileCount} shows`);
 
 console.log('how much fits on one screen');
 const onScreen = await page.evaluate(() => {

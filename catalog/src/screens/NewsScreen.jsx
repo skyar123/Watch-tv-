@@ -1,80 +1,136 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
-import { RefreshCw, AlertCircle, Loader2, Tv } from 'lucide-react';
-import { ago } from '../lib/api.js';
-import { useStore } from '../lib/store.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw, AlertCircle, Loader2, Sparkles, Flame, Clock, SlidersHorizontal } from 'lucide-react';
+import { ago, getJSON } from '../lib/api.js';
+import { useStore, mind, pairMind } from '../lib/store.js';
 import { buildShowMatcher } from '../lib/newsmatch.js';
+import { homeOf, subscribedIds } from '../lib/services.js';
+import { KIND_ORDER, affinityFrom, foldStories, rankForYou, rankLatest, rankTop, voiceName, voiceOf } from '../lib/goss.js';
+import { useGoss, gossMemory, opened, more, mute, keep, sawFeed } from '../lib/gossmemory.js';
+import GossCard, { KINDS } from '../components/GossCard.jsx';
+
+const PAGE = 24;
+const bare = s => String(s || '').toLowerCase().replace(/[’']/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
- * News, merged from thirteen feeds. Seven of them are queer publications.
+ * News, run the way the Goss runs in the PS5 catalog: bursts of beef,
+ * trailers, reviews, podcasts and chatter, ordered by what you open and what
+ * you watch, each saying why it is there.
  *
- * The source strip at the bottom is load-bearing: it names every feed that
- * failed. A queer outlet quietly dropping out of the merge must look like a
- * problem, not like a slow news day.
- *
- * Every story is run through the show matcher, so an article carries the show
- * it is about and "Your shows" is a real filter rather than a chronological
- * list to scroll. See lib/newsmatch.js for why that is harder than it sounds
- * and what it refuses to guess at.
+ * The order is worked out once and then holds still. Opening a story, saving
+ * one or turning a voice down never moves the card you are looking at; the
+ * next visit, chip or refresh uses what was learned.
  */
 export default function NewsScreen({ catalogue = [], onOpen }) {
-  const [data, setData] = useState(null);
-  const [filter, setFilter] = useState('all');
-  const [loading, setLoading] = useState(true);
   const state = useStore();
+  const mem = useGoss();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [kind, setKind] = useState('all');
+  const [order, setOrder] = useState('you');
+  const [tuning, setTuning] = useState(false);
+  const [playing, setPlaying] = useState(null);
+  const [justMuted, setJustMuted] = useState(null);   // { link, voice, name }
+  const [count, setCount] = useState(PAGE);
+  const [seenAt] = useState(() => gossMemory().seenAt);
+  const stop = useCallback(() => setPlaying(null), []);
 
-  /**
-   * The shows this person actually cares about: saved, watched, or taught to
-   * the app by hand. Small enough that matching their names in prose is safe,
-   * which is the whole reason this list exists separately from the catalogue.
-   */
-  const mine = useMemo(() => {
-    const keys = new Set([
-      ...Object.keys(state.saved || {}),
-      ...Object.keys(state.watched || {}),
-    ]);
-    if (!keys.size || !catalogue.length) return [];
-    const byKey = new Map(catalogue.map(s => [s.key, s]));
-    return [...keys].map(k => byKey.get(k)).filter(Boolean);
-  }, [state.saved, state.watched, catalogue]);
-
-  const matcher = useMemo(
-    () => (catalogue.length ? buildShowMatcher(catalogue, mine) : null),
-    [catalogue, mine],
-  );
-
-  const items = useMemo(() => {
-    const raw = data?.items || [];
-    if (!matcher) return raw.map(i => ({ ...i, shows: [] }));
-    return raw.map(i => ({ ...i, shows: matcher(i) }));
-  }, [data, matcher]);
-
-  const mineKeys = useMemo(() => new Set(mine.map(s => s.key)), [mine]);
-  const aboutYours = useMemo(
-    () => items.filter(i => i.shows.some(h => mineKeys.has(h.show.key))),
-    [items, mineKeys],
-  );
-  const shown = filter === 'mine' ? aboutYours : items;
-
-  const load = useCallback(async (tag) => {
+  const load = useCallback(async (again = false) => {
     setLoading(true);
     try {
-      const qs = tag && tag !== 'all' ? `?tag=${tag}&limit=60` : '?limit=60';
-      const res = await fetch(`/api/news${qs}`);
-      setData(await res.json());
-    } catch {
-      setData({ items: [], sources: [], error: 'Could not reach the news function.' });
-    } finally { setLoading(false); }
+      const r = await getJSON('/api/goss', { memo: !again, timeoutMs: 25000 });
+      setData(r.data); setError(false); sawFeed();
+    } catch { setError(true); } finally { setLoading(false); }
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  /**
-   * "Your shows" is a filter over what has already been fetched, not a tag the
-   * news function knows about. Passing it through as one asked for the feeds
-   * tagged "mine", of which there are none, so the list emptied and coming
-   * back to Everything refetched all thirteen feeds for no reason.
-   */
-  const fetchTag = filter === 'mine' ? 'all' : filter;
-  useEffect(() => { load(fetchTag); }, [load, fetchTag]);
+  /** Everything this person, or the pair, has said about shows. */
+  const me = useMemo(() => (state.isTogether ? pairMind() : mind(state.profiles?.[state.profileId]) || state), [state]);
+  const mine = useMemo(() => {
+    if (!catalogue.length) return [];
+    const byKey = new Map(catalogue.map(s => [s.key, s]));
+    return [...new Set([...Object.keys(me.saved || {}), ...Object.keys(me.watched || {})])].map(k => byKey.get(k)).filter(Boolean);
+  }, [me.saved, me.watched, catalogue]);
+  const mineKeys = useMemo(() => new Set(mine.map(s => s.key)), [mine]);
+  const paid = useMemo(() => subscribedIds(state.services), [state.services]);
+  const homeFor = useCallback(show => homeOf(show, paid), [paid]);
 
+  const rows = useMemo(() => {
+    const raw = data?.bursts || [];
+    if (!catalogue.length) return raw;
+    const match = buildShowMatcher(catalogue, mine);
+    // A trailer names its show outright, so it is matched on the exact title.
+    const named = new Set(raw.filter(b => b.showName).map(b => bare(b.showName)));
+    const byName = new Map();
+    for (const s of catalogue) {
+      const k = bare(s.name);
+      if (named.has(k) && String(s.premiered || 0) >= String(byName.get(k)?.premiered || 0)) byName.set(k, s);
+    }
+    return raw.map(b => {
+      const exact = b.showName && byName.get(bare(b.showName));
+      return { ...b, shows: exact ? [{ show: exact, how: 'quoted', where: 'title' }] : b.showName ? [] : match(b) };
+    });
+  }, [data, catalogue, mine]);
+
+  const about = useCallback(b => (b.shows || []).some(h => mineKeys.has(h.show.key)), [mineKeys]);
+  /** What you said about the show in it. A no counts as much as a yes. */
+  const interestIn = useCallback(b => {
+    for (const { show } of b.shows || []) {
+      const k = show.key, v = me.rated?.[k]?.v;
+      const is = me.notForMe?.[k] ? 'hidden' : v === 'meh' ? 'meh' : v === 'loved' || me.saved?.[k]?.loved ? 'loved'
+        : me.saved?.[k] ? 'saved' : v === 'fine' || me.watched?.[k] ? 'fine' : null;
+      if (is) return { is, name: show.name };
+    }
+    return null;
+  }, [me]);
+
+  // Queer outlets also cover courts and politics. All of that stays on their
+  // own shelf; the rest of this tab is about television.
+  const tv = useMemo(() => rows.filter(b => b.tv !== false || about(b)), [rows, about]);
+  const pick = useCallback(id => (id === 'all' ? tv : id === 'mine' ? rows.filter(about)
+    : id === 'queer' ? rows.filter(b => b.tone === 'queer')
+    : id === 'unread' ? tv.filter(b => !gossMemory().read.includes(b.link))
+    : tv.filter(b => b.kind === id)), [rows, tv, about]);
+
+  const ready = rows.length > 0;
+  const cards = useMemo(() => {
+    if (!ready || kind === 'kept') return [];
+    const m = gossMemory(), list = pick(kind);
+    const sorted = order === 'latest' ? rankLatest(list) : order === 'top' ? rankTop(list)
+      : rankForYou(list, { voices: affinityFrom(m.voices), kinds: affinityFrom(m.kinds), muted: new Set(m.muted),
+                           read: new Set(m.read), interestIn });
+    return foldStories(sorted);
+    // Deliberately not on `interestIn`: saving a show from here must not reshuffle the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, data, kind, order, catalogue.length > 0, state.profileId]);
+
+  const shown = kind === 'kept' ? mem.kept : cards;
+  // Turned down just now: that card says so where it stood, and only what is
+  // below it goes. Anything above would drag the page up under your thumb.
+  const mutedAt = justMuted ? shown.findIndex(b => b.link === justMuted.link) : -1;
+  const visible = shown.filter((b, i) => mutedAt < 0 || i <= mutedAt || order !== 'you' || voiceOf(b) !== justMuted.voice);
+
+  const choose = fn => { fn(); setCount(PAGE); setPlaying(null); setJustMuted(null); window.scrollTo({ top: 0 }); };
+  const more$ = useRef(null);
+  useEffect(() => {
+    if (!more$.current) return undefined;
+    const w = new IntersectionObserver(([e]) => { if (e.isIntersecting) setCount(n => n + PAGE); }, { rootMargin: '1200px' });
+    w.observe(more$.current);
+    return () => w.disconnect();
+  }, [count, visible.length]);
+
+  const readSet = useMemo(() => new Set(mem.read), [mem.read]);
+  const keptSet = useMemo(() => new Set(mem.kept.map(k => k.link)), [mem.kept]);
+  const isFresh = b => seenAt > 0 && b.at > seenAt;
+  const fresh = tv.filter(isFresh).length, unread = tv.filter(b => !readSet.has(b.link)).length;
+  const yours = rows.filter(about).length, queer = rows.filter(b => b.tone === 'queer').length;
+  const chips = [
+    ['all', 'Everything', tv.length], ['mine', 'Your shows', yours],
+    ...KIND_ORDER.map(k => [k, KINDS[k].label, tv.filter(b => b.kind === k).length]).filter(c => c[2] > 0),
+    ...(queer ? [['queer', 'Queer press', queer]] : []),
+    ...(unread < tv.length ? [['unread', 'Unread', unread]] : []),
+    ...(mem.kept.length ? [['kept', 'Saved', mem.kept.length]] : []),
+  ];
   const down = (data?.sources || []).filter(s => !s.ok);
 
   return (
@@ -82,138 +138,123 @@ export default function NewsScreen({ catalogue = [], onOpen }) {
       <header className="flex items-start justify-between pb-3 pt-2">
         <div>
           <h1 className="text-[26px] font-bold tracking-tight">News</h1>
-          {data?.fetchedAt && (
-            <p className="mt-0.5 text-[12px] text-haze-400">
-              Fetched {ago(Date.now() - data.fetchedAt)} · {items.length} stories
-              {items.some(i => i.shows.length) &&
-                ` · ${items.filter(i => i.shows.length).length} about a show`}
+          {fresh > 0 ? (
+            <p className="mt-0.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-pop-soft">
+              <span className="h-2 w-2 rounded-full bg-pop" />{fresh} new since you last looked
             </p>
-          )}
+          ) : data?.fetchedAt && <p className="mt-0.5 text-[12.5px] text-haze-400">Checked {ago(Date.now() - data.fetchedAt)}</p>}
         </div>
-        <button type="button" onClick={() => load(filter)}
+        <button type="button" onClick={() => choose(() => load(true))}
                 className="tap rounded-full border border-white/12" aria-label="Refresh news">
           <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
         </button>
       </header>
 
-      <div className="mb-3 flex gap-2 overflow-x-auto pb-1">
-        {[['all', 'Everything'], ['mine', 'Your shows'], ['queer', 'Queer press'], ['tv', 'Trades']]
-          .map(([id, label]) => (
-          <button key={id} type="button" onClick={() => setFilter(id)}
-            className={`tap shrink-0 rounded-full border px-4 text-[13px] transition
-              ${filter === id ? 'border-white/25 bg-white/10 text-white'
-                              : 'border-white/10 text-haze-400'}`}>
-            {label}
-            {id === 'mine' && aboutYours.length > 0 && (
-              <span className="ml-1.5 text-mint">{aboutYours.length}</span>
-            )}
+      <div className="mb-2 flex gap-1.5">
+        {[['you', 'For you', Sparkles], ['top', 'Top', Flame], ['latest', 'Latest', Clock]].map(([id, label, Icon]) => (
+          <button key={id} type="button" onClick={() => choose(() => setOrder(id))} aria-pressed={order === id}
+                  className={`tap flex-1 gap-1.5 rounded-full border text-[13px] font-bold
+                    ${order === id ? 'border-white bg-white text-ink-950' : 'border-white/12 text-haze-300'}`}>
+            <Icon size={14} />{label}
+          </button>
+        ))}
+        {order === 'you' && (
+          <button type="button" onClick={() => setTuning(!tuning)} aria-expanded={tuning}
+                  aria-label="What this feed has learned about you"
+                  className={`tap shrink-0 rounded-full border ${tuning ? 'border-white bg-white text-ink-950' : 'border-white/12 text-haze-300'}`}>
+            <SlidersHorizontal size={15} />
+          </button>
+        )}
+      </div>
+      {tuning && order === 'you' && <Tuning mem={mem} rows={rows} />}
+
+      <div className="-mx-4 mb-3 flex gap-1.5 overflow-x-auto px-4 pb-1">
+        {chips.map(([id, label, n]) => (
+          <button key={id} type="button" onClick={() => choose(() => setKind(id))} aria-pressed={kind === id}
+                  className={`tap shrink-0 rounded-full border px-3.5 text-[13px]
+                    ${kind === id ? 'border-white/25 bg-white/15 font-semibold text-white' : 'border-white/10 text-haze-300'}`}>
+            {label}{n > 0 && <span className={`ml-1.5 ${id === 'mine' ? 'text-mint' : 'opacity-60'}`}>{n}</span>}
           </button>
         ))}
       </div>
 
-      {filter === 'mine' && !loading && aboutYours.length === 0 && (
-        <p className="mb-3 rounded-xl border border-white/10 bg-white/[.03] p-3
-                      text-[12.5px] leading-snug text-haze-300">
-          {mine.length === 0
-            ? 'Nothing to match against yet. Save a few shows, or tell the app what you have watched, and coverage of them will collect here.'
-            : `None of today's stories mention your ${mine.length} shows. This is checked against the headline and the summary, not guessed at, so an empty list means the press has not written about them today.`}
+      {loading && !data && (
+        <p className="flex items-center justify-center gap-2 py-16 text-[14px] text-haze-400">
+          <Loader2 size={17} className="animate-spin" />Getting into it...
         </p>
       )}
-
-      {loading && !data && (
-        <div className="flex items-center gap-2 py-8 text-haze-400">
-          <Loader2 size={16} className="animate-spin" /><span className="text-[13px]">Merging feeds…</span>
+      {!loading && !ready && (
+        <div className="py-14 text-center text-[14px] text-haze-300">
+          <p>{error ? 'The news could not be reached.' : 'Nothing to report. Suspiciously quiet.'}</p>
+          <button type="button" onClick={() => load(true)} className="tap mt-2 rounded-full bg-white/10 px-5 font-semibold text-white">Try again</button>
         </div>
       )}
-
-      <div className="space-y-3">
-        {shown.map(item => (
-          <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
-             className="flex gap-3 rounded-2xl border border-white/10 bg-white/[.03] p-2.5
-                        transition active:scale-[.99] active:bg-white/[.06]">
-            {item.image && (
-              // Feed images are hotlinked from each publisher and a fair number
-              // 404 or block referrers. Collapse the slot rather than leaving a
-              // grey hole next to the headline.
-              <img src={item.image} alt="" loading="lazy"
-                   onError={e => { e.currentTarget.style.display = 'none'; }}
-                   className="h-[68px] w-[68px] shrink-0 rounded-lg object-cover no-drag" />
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="line-clamp-3 text-[13.5px] font-medium leading-snug">{item.title}</p>
-              <p className="mt-1 text-[11px] text-haze-400">
-                {item.source}
-                {item.sourceTag === 'queer' && <span className="ml-1.5">🏳️‍🌈</span>}
-                {item.publishedAt && ` · ${ago(Date.now() - item.publishedAt)}`}
-              </p>
-              {item.shows.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {item.shows.slice(0, 3).map(h => (
-                    <ShowChip key={h.show.key} hit={h} yours={mineKeys.has(h.show.key)}
-                              onOpen={onOpen} />
-                  ))}
-                </div>
-              )}
-            </div>
-          </a>
-        ))}
-      </div>
-
-      {data && !loading && items.length === 0 && (
-        <p className="py-8 text-center text-[13px] text-haze-400">
-          {data.error || 'No stories came back.'}
+      {ready && kind === 'mine' && yours === 0 && (
+        <p className="rounded-2xl border border-white/10 bg-white/[.03] p-4 text-[13.5px] leading-relaxed text-haze-300">
+          {mine.length === 0 ? 'Nothing to match against yet. Save or rate a few shows and stories about them will collect here.'
+            : `Nobody has written about your ${mine.length} shows this week.`}
         </p>
       )}
+      {ready && kind !== 'mine' && visible.length === 0 && <p className="py-14 text-center text-[14px] text-haze-400">Nothing of that sort right now.</p>}
+
+      <ul className="space-y-3">
+        {visible.slice(0, count).map(b => (
+          <li key={b.link}>
+            {justMuted?.link === b.link ? (
+              <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-ink-900 py-1 pl-4 pr-1 text-[13px] text-haze-300">
+                <span className="min-w-0 flex-1 truncate">{justMuted.name} is out of For you</span>
+                <button type="button" onClick={() => { mute(justMuted.voice, false); setJustMuted(null); }}
+                        className="tap px-4 font-semibold text-mint">Put back</button>
+              </div>
+            ) : (
+              <GossCard b={b} fresh={isFresh(b)} read={readSet.has(b.link)} kept={keptSet.has(b.link)}
+                        playing={playing === b.link} onPlay={() => setPlaying(b.link)} onStop={stop}
+                        onRead={opened} onKeep={keep} onMore={more} mineKeys={mineKeys} homeFor={homeFor} onOpenShow={onOpen}
+                        onLess={row => { mute(voiceOf(row)); setPlaying(null); setJustMuted({ link: row.link, voice: voiceOf(row), name: voiceName(row) }); }} />
+            )}
+          </li>
+        ))}
+      </ul>
+      {visible.length > count && <div ref={more$} className="h-10" />}
 
       {down.length > 0 && (
-        <div className="mt-5 rounded-xl border border-gold/25 bg-gold/[.06] p-3">
-          <p className="flex items-center gap-1.5 text-[12px] font-medium text-gold">
-            <AlertCircle size={13} />
-            {down.length} source{down.length > 1 ? 's' : ''} unreachable right now
-          </p>
-          <p className="mt-1 text-[11.5px] leading-snug text-haze-300">
-            {down.map(s => `${s.name} (${s.reason})`).join(' · ')}
-          </p>
-          <p className="mt-1 text-[10.5px] text-haze-400">
-            Listed rather than hidden, so a missing outlet never looks like a quiet news day.
-          </p>
-        </div>
-      )}
-
-      {data?.sources?.length > 0 && (
-        <p className="mt-4 text-[10px] leading-relaxed text-haze-400">
-          Sources: {data.sources.map(s => s.name).join(', ')}.
+        <p className="mt-5 flex items-start gap-1.5 text-[11.5px] leading-snug text-gold">
+          <AlertCircle size={13} className="mt-px shrink-0" />
+          Not answering right now: {down.map(s => s.name).join(', ')}.
         </p>
+      )}
+      {data?.sources?.length > 0 && (
+        <p className="mt-3 text-[11px] leading-relaxed text-haze-400">Sources: {data.sources.map(s => s.name).join(', ')}.</p>
       )}
     </div>
   );
 }
 
-/**
- * The show an article is about, as a tappable chip.
- *
- * It says HOW the match was made, because "the publication put this title in
- * quotes" and "this is a show you saved and its name is in the headline" are
- * different kinds of evidence and the app does not pretend otherwise.
- */
-function ShowChip({ hit, yours, onOpen }) {
-  const { show, how, where } = hit;
-  const why = how === 'quoted'
-    ? `${show.name} is named in the ${where}`
-    : `${show.name} is on your list and named in the ${where}`;
+/** What it thinks it knows, in counts you can check, with a way to say no. */
+function Tuning({ mem, rows }) {
+  const names = new Map(rows.map(b => [voiceOf(b), voiceName(b)]));
+  const list = Object.entries(mem.voices).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  for (const v of mem.muted) if (!list.some(([k]) => k === v)) list.push([v, 0]);
   return (
-    <button
-      type="button"
-      title={why}
-      aria-label={why}
-      onClick={e => { e.preventDefault(); e.stopPropagation(); onOpen?.(show); }}
-      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px]
-                  font-medium transition active:scale-95
-        ${yours ? 'border-mint/40 bg-mint/10 text-mint'
-                : 'border-white/15 bg-white/[.06] text-haze-200'}`}
-    >
-      <Tv size={10} />
-      <span className="max-w-[10rem] truncate">{show.name}</span>
-    </button>
+    <div className="mb-3 rounded-2xl border border-white/10 bg-ink-900 p-3 text-[13px]">
+      <p className="font-semibold">What this feed has learned</p>
+      <p className="mt-1 leading-relaxed text-haze-300">
+        {list.length ? 'From what you open, on this phone. Turn anyone down and they leave For you, but stay in Top and Latest.'
+          : 'It starts with your shows. After that it pays attention to what you open.'}
+      </p>
+      <ul className="mt-1">
+        {list.map(([v, n]) => {
+          const off = mem.muted.includes(v);
+          return (
+            <li key={v} className="flex items-center gap-2">
+              <span className={`min-w-0 flex-1 truncate ${off ? 'text-haze-400 line-through' : ''}`}>{names.get(v) || v.slice(v.indexOf(':') + 1)}</span>
+              <button type="button" onClick={() => mute(v, !off)} className={`tap px-3 font-semibold ${off ? 'text-mint' : 'text-haze-300'}`}>
+                {off ? 'Turn back on' : 'Less of this'}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

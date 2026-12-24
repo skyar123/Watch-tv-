@@ -14,9 +14,13 @@ import { kidVerdict, VERDICT_TONE } from '../lib/kidsafe.js';
 import { getEnding } from '../data/curated.js';
 import { getRepresentation } from '../lib/representation.js';
 import { peopleFor, creditsFor, sayRole } from '../lib/people.js';
+import { neighbours, factsOf } from '../lib/brain.js';
+import TasteFit from './TasteFit.jsx';
+import { homeOf, openIn, checkEverywhere, subscribedIds } from '../lib/services.js';
+import { VideoBox, Reviews, useTrailer } from './Videos.jsx';
 import { StatusBadge, ProviderRow, HoursChip, Sparkline, Unknown, Reason, Freshness } from './bits.jsx';
 
-export default function ShowDetail({ show, enriched, loading, onClose, onOpenShow }) {
+export default function ShowDetail({ show, enriched, loading, onClose, onOpenShow, catalogue = [] }) {
   const state = useStore();
   const [tab, setTab] = useState('about');
   const [news, setNews] = useState(null);
@@ -30,6 +34,18 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
   const rep = getRepresentation(show.tvmazeId);
   const avail = availability(enriched?.providers, state.services);
   const next = nextEpisode(show);
+  // The feed resolves a trailer as a card arrives. Anything opened from
+  // elsewhere arrives without one, so ask here.
+  const asked = useTrailer(enriched?.trailerKey ? null : show);
+  const trailerKey = enriched?.trailerKey || asked?.key;
+  const mineIds = useMemo(() => subscribedIds(state.services), [state.services]);
+  const home = homeOf(show, mineIds);
+  const homeLink = openIn(show, home);
+  const facts = factsOf(show);
+  const alike = useMemo(() => {
+    const ok = s => s.key !== show.key && !state.notForMe[s.key] && !state.watched[s.key]?.__all;
+    return neighbours(show, catalogue.filter(ok), 12);
+  }, [show.key, catalogue, state.notForMe, state.watched]);
   const up = show.episodes ? nextUnwatched(show, watched) : null;
   const prog = show.episodes ? progress(show, watched) : null;
 
@@ -91,35 +107,25 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
         </button>
       </div>
 
-      {/*
-        Watch the trailer, said plainly.
-
-        There was a YouTube link already and it was buried inside an "About that
-        trailer" block that only appears when the trailer came from a search, so
-        most shows had no visible way to go and watch one. This is always here:
-        the embed when we resolved a video, and a search when we did not, which
-        is honest about the difference instead of hiding the second case.
-      */}
+      {/* The trailer plays right here. When none was found the button says it
+          is a search, rather than promising a video that may be another show. */}
       <div className="px-4 pt-3">
-        <a
-          href={enriched?.trailerKey
-            ? `https://www.youtube.com/watch?v=${enriched.trailerKey}`
-            : `https://www.youtube.com/results?search_query=${
-                encodeURIComponent(`${show.name} ${show.premiered?.slice(0, 4) || ''} trailer`)}`}
-          target="_blank" rel="noreferrer"
-          className="tap flex w-full items-center justify-center gap-2 rounded-xl
-                     border border-rose-400/40 bg-rose-500/15 px-4 text-[14px]
-                     font-semibold text-white active:scale-[.99]"
-        >
-          <Play size={16} fill="currentColor" />
-          {enriched?.trailerKey ? 'Watch the trailer on YouTube' : 'Find the trailer on YouTube'}
-          <ExternalLink size={13} className="text-white/60" />
-        </a>
-        {!enriched?.trailerKey && (
-          <p className="mt-1 text-center text-[11px] text-haze-400">
-            No trailer resolved for this one, so this searches YouTube rather than
-            promising a video that might be the wrong show.
-          </p>
+        {trailerKey ? (
+          <VideoBox id={trailerKey} title={`${show.name} trailer`} label="Play the trailer"
+                    className="rounded-xl" />
+        ) : asked === undefined && !enriched ? (
+          <div className="aspect-video animate-pulse rounded-xl bg-white/[.06]" />
+        ) : (
+          <a
+            href={`https://www.youtube.com/results?search_query=${
+              encodeURIComponent(`${show.name} ${show.premiered?.slice(0, 4) || ''} trailer`)}`}
+            target="_blank" rel="noreferrer"
+            className="tap flex w-full gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-4
+                       text-[14px] font-semibold text-white active:scale-[.99]"
+          >
+            <Play size={16} fill="currentColor" />Find the trailer on YouTube
+            <ExternalLink size={13} className="text-white/60" />
+          </a>
         )}
       </div>
 
@@ -137,7 +143,26 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
         <div className="space-y-5 px-4 py-4">
           {/* Where can I actually watch it */}
           <Block title="Where you can watch it">
-            <ProviderRow availability={avail} />
+            {avail.known || !home ? <ProviderRow availability={avail} /> : (
+              <p className="text-[13.5px] text-haze-200">
+                {home.usually ? 'Usually' : 'At home'} on {home.name}
+                {home.mine ? ', which you have.' : ', which is not one of your services.'}
+              </p>
+            )}
+            {!avail.known && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {homeLink && (
+                  <a href={homeLink} target="_blank" rel="noreferrer"
+                     className="tap gap-1.5 rounded-xl border border-white/20 bg-white/[.07] px-3.5 text-[13px] font-medium">
+                    Open {home.name}
+                  </a>
+                )}
+                <a href={checkEverywhere(show)} target="_blank" rel="noreferrer"
+                   className="tap gap-1.5 rounded-xl border border-white/15 px-3.5 text-[13px] text-haze-200">
+                  Check every service <ExternalLink size={12} />
+                </a>
+              </div>
+            )}
             {avail.known && avail.paid.length > 0 && !avail.onMine.length && (
               <p className="mt-1.5 text-[11px] text-haze-400">
                 Buy or rent only on {avail.paid.slice(0, 3).map(p => p.name).join(', ')}, not
@@ -157,6 +182,25 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
               </a>
             )}
           </Block>
+
+          <Block title="What people say">
+            <Reviews show={show} />
+          </Block>
+
+          {alike.length > 0 && (
+            <Block title="People who love this also love">
+              <div className="-mx-4 flex gap-2.5 overflow-x-auto px-4 pb-1">
+                {alike.map(({ show: s }) => (
+                  <button key={s.key} type="button" onClick={() => onOpenShow?.(s)}
+                          className="w-[92px] shrink-0 text-left active:opacity-80">
+                    <img src={s.poster} alt="" loading="lazy"
+                         className="aspect-[2/3] w-full rounded-lg object-cover no-drag" />
+                    <span className="mt-1 line-clamp-2 text-[11.5px] leading-tight text-haze-200">{s.name}</span>
+                  </button>
+                ))}
+              </div>
+            </Block>
+          )}
 
           {/* Is it finished, and does it land */}
           <Block title="Is it finished?">
@@ -232,9 +276,17 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
                 Ratings from TVmaze.
               </p>
             </Block>
+          ) : facts?.seasonRatings?.length > 1 ? (
+            <Block title="Does it get good?">
+              <p className="text-[13px] text-haze-200">
+                {facts.seasonRatings.map((q, i) => q ? `Season ${i + 1}: ${(+q).toFixed(1)}` : null)
+                  .filter(Boolean).join(' · ')}
+              </p>
+              <p className="mt-1 text-[11px] text-haze-400">Average episode rating on IMDb.</p>
+            </Block>
           ) : show.episodes && (
             <Block title="Does it get good?">
-              <Unknown>Fewer than three rated episodes — not enough to say anything.</Unknown>
+              <Unknown>Fewer than three rated episodes, so there is not enough to say.</Unknown>
             </Block>
           )}
 
@@ -326,6 +378,7 @@ export default function ShowDetail({ show, enriched, loading, onClose, onOpenSho
             </Block>
           )}
 
+          <TasteFit show={show} />
           {show.summary && (
             <Block title="What it is">
               <p className="text-[13.5px] leading-relaxed text-haze-200">{show.summary}</p>

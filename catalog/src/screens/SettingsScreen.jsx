@@ -9,8 +9,9 @@ import ProfileBar, { ProfileHint } from '../components/ProfileBar.jsx';
 import { coverage } from '../data/curated.js';
 import { explainTaste } from '../lib/taste.js';
 import { tmdbAvailable } from '../lib/tmdb.js';
+import { fromFile } from '../lib/tasteLink.js';
 
-export default function SettingsScreen({ onClose, taste, onTeach }) {
+export default function SettingsScreen({ onClose, taste, onTeach, onRate, onTaste, catalogue = [] }) {
   const [shared, setShared] = useState(false);
   const state = useStore();
   const [imported, setImported] = useState(null);
@@ -52,6 +53,12 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
     r.onload = () => {
       try {
         const obj = JSON.parse(r.result);
+        if (obj?.rated_shows) {
+          const found = fromFile(obj, catalogue);
+          if (!found) throw new Error('none of those shows are in the catalogue');
+          onTaste(found.taste);
+          return;
+        }
         if (typeof obj !== 'object' || !obj.version) throw new Error('not a backup file');
         actions.importAll(obj);
         setImported('Imported.');
@@ -226,6 +233,15 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
           Off by default: a show you cannot stream is dimmed rather than hidden, so you can
           still see it exists.
         </p>
+        <label className="mt-2 flex items-center justify-between gap-3" style={{ minHeight: 44 }}>
+          <span className="text-[13px]">Open on the feed instead of Tonight</span>
+          <input
+            type="checkbox"
+            checked={state.startTab === 'feed'}
+            onChange={e => actions.setStartTab(e.target.checked ? 'feed' : 'tonight')}
+            className="h-6 w-6 accent-mint"
+          />
+        </label>
       </section>
 
       {taste?.sampleSize > 0 && (() => {
@@ -281,6 +297,11 @@ export default function SettingsScreen({ onClose, taste, onTeach }) {
         <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-haze-400">
           Tell it what you want more of
         </h3>
+        <button type="button" onClick={onRate}
+          className="mb-2 tap w-full justify-start gap-2 rounded-xl border border-mint/30
+                     bg-mint/[.08] px-3 text-[13px] text-mint">
+          <Check size={15} />Play a rating round, and see what it knows
+        </button>
         <button type="button" onClick={onTeach}
           className="mb-3 tap w-full justify-start gap-2 rounded-xl border border-mint/30
                      bg-mint/[.08] px-3 text-[13px] text-mint">

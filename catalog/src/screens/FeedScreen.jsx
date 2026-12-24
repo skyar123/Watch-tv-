@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { RefreshCw, Loader2, Sparkles, LayoutGrid, Rows3 } from 'lucide-react';
 import FeedCard from '../components/FeedCard.jsx';
 import GridView from '../components/GridView.jsx';
-import { useStore, actions } from '../lib/store.js';
+import { useStore, actions, minds } from '../lib/store.js';
+import { forYou } from '../lib/foryou.js';
+import { remember, recall } from '../lib/deck.js';
+import TrailerLayer from '../components/TrailerLayer.jsx';
+import { ratingsOf } from '../lib/tags.js';
 import ProfileBar from '../components/ProfileBar.jsx';
-import { totalTime, isFinished } from '../lib/derive.js';
+import { isFinished } from '../lib/derive.js';
 import { availability } from '../lib/providers.js';
 import { fetchShow } from '../lib/tvmaze.js';
 import { recordSwipe } from '../lib/session.js';
 import { featuresOf } from '../lib/taste.js';
 import { Freshness } from '../components/bits.jsx';
-import { bucketOf, bucketName, countByService, subscribedIds, serviceById, MINE }
+import { bucketOf, bucketName, countByService, subscribedIds, serviceById, homeOf, MINE, ALL }
   from '../lib/services.js';
 import { buzzing, femaleLed, queer, COLLECTIONS } from '../lib/collections.js';
 import { buildShowMatcher } from '../lib/newsmatch.js';
@@ -33,8 +37,10 @@ import { cliffhangerRisk } from '../lib/derive.js';
  *     one you are looking at. Enriching the whole list on load would be dozens
  *     of function calls for shows you will never scroll to.
  */
+const NONE = [];
+
 export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
-                                    pendingLessons = 0, onRerank }) {
+                                    pendingLessons = 0, onRerank, onRate: onRound, rankedFor = '', paused = false }) {
   const containerRef = useRef(null);
   const gridRef = useRef(null);
   /**
@@ -50,15 +56,26 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
   const claimed = useRef(new Set());                  // shows already being fetched
   const state = useStore();
   const isGrid = state.feedView === 'grid';
+  /** The short list, in the feed and in the grid alike. A filter opens up the rest. */
+  const curated = !state.serviceFilter && !state.collectionFilter;
 
   /**
    * Every service in the catalogue, biggest first, counted from the real rows.
    * Derived from the unfiltered list so the counts do not shrink as you filter,
    * which would make the chips lie about how much is there.
    */
+  // Counting 82,000 shows for the grid's chips takes long enough to feel, so
+  // the tiles go up first and the numbers follow.
+  const [counting, setCounting] = useState(false);
+  useEffect(() => {
+    if (!isGrid) { setCounting(false); return; }
+    const t = setTimeout(() => setCounting(true), 700);
+    return () => clearTimeout(t);
+  }, [isGrid]);
+  const whole = state.collectionFilter || (isGrid && counting) ? shows : NONE;
   const serviceCounts = useMemo(
-    () => countByService(shows, { mine: state.services }),
-    [shows, state.services],
+    () => countByService(whole, { mine: state.services }),
+    [whole, state.services],
   );
 
   /** The service ids behind this profile's subscription list. */
@@ -98,11 +115,11 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
    */
   const collected = useMemo(() => {
     const out = {};
-    out.queer = queer(shows);
-    out.female = castLoaded() ? femaleLed(shows) : [];
-    out.buzz = articles ? buzzing(shows, articles) : [];
+    out.queer = queer(whole);
+    out.female = castLoaded() ? femaleLed(whole) : [];
+    out.buzz = articles ? buzzing(whole, articles) : [];
     return out;
-  }, [shows, articles]);
+  }, [whole, articles]);
 
   const collectionCounts = useMemo(() => ({
     buzz: collected.buzz.length,
@@ -117,7 +134,50 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     return new Map(list.map(e => [e.show.key, e.why]));
   }, [collected, state.collectionFilter]);
 
+  /**
+   * The short list, dealt like a hand of cards.
+   *
+   * Every rating re-ranks what is to come. What you are looking at, and the one
+   * under it, stay put: a feed that swaps the card under your thumb is the
+   * worst thing it can do.
+   */
+  const who = `${state.profileId}|${(state.services || []).join()}`;
+  const [person, shuffle] = rankedFor.split('|');
+  const ours = person === state.profileId;
+  const [deck, setDeck] = useState({ who: null, shuffle: null, n: 0, shows: [] });
+  const live = ours && deck.who === who && deck.shuffle === shuffle;
+  /** What was next last time, to be going on with. See lib/deck.js. */
+  const early = useMemo(() => recall(who), [who]);
+  const at = useRef({ who: null, i: 0, list: [] });
+  useEffect(() => {
+    if (!curated || !shows.length || !ours) return;
+    const byKey = new Map(shows.map(s => [s.key, s]));
+    const people = state.isTogether ? [...(state.others || []), state] : [state];
+    const loves = people.flatMap(p => Object.entries(p.saved || {}).filter(([, s]) => s.loved))
+      .map(([k]) => byKey.get(k)).filter(Boolean);
+    const next = forYou(shows, { mineIds, loves });
+    setDeck(d => {
+      const others = d.who === who && d.shuffle !== shuffle;      // you asked for new ones
+      const keep = others || at.current.who !== who ? []
+        : at.current.list.slice(0, isGrid ? undefined : at.current.i + 2);
+      const held = new Set(keep.map(s => s.key));
+      return { who, shuffle, n: d.n + (others ? 1 : 0),
+               shows: [...keep, ...next.filter(s => !held.has(s.key))] };
+    });
+  }, [shows, curated, who, ours, shuffle]);
+
+  /** Saved a moment ago: it says so, then goes. */
+  const [leaving, setLeaving] = useState(null);
+
   const visible = useMemo(() => {
+    // Gone from here once it is hidden, finished or on your saved list.
+    const stays = s => !state.notForMe[s.key] && !isFinished(s, state.watched[s.key])
+      && (!state.saved[s.key] || s.key === leaving);
+    if (curated) {
+      const list = live ? deck.shows
+        : at.current.who === who && at.current.list.length ? at.current.list : early;
+      return list.filter(stays);
+    }
     // A collection replaces the ranking order with its own, because "what the
     // press is writing about" is itself an ordering and re-sorting it by taste
     // would bury the thing that made it a collection.
@@ -136,18 +196,24 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
      * the moment you tap, instead of at the next re-rank. Tapping "Seen it"
      * and watching the show sit there is how you end up tapping it twice.
      */
-    const kept = base.filter(s =>
-      !state.notForMe[s.key] && !isFinished(s, state.watched[s.key]));
-    if (!state.serviceFilter) return kept;
+    const kept = base.filter(stays);
+    if (!state.serviceFilter || state.serviceFilter === ALL) return kept;
     if (state.serviceFilter === MINE) return kept.filter(s => mineIds.has(bucketOf(s)));
     return kept.filter(s => bucketOf(s) === state.serviceFilter);
-  }, [shows, state.notForMe, state.watched, state.serviceFilter, state.collectionFilter,
-      collected, mineIds]);
+  }, [shows, state.notForMe, state.watched, state.saved, leaving, state.serviceFilter,
+      state.collectionFilter, collected, mineIds, curated, deck, live, who, early]);
+  if (curated) at.current = { who, i: activeIdx, list: visible };
+  useEffect(() => {
+    if (curated && live) remember(who, visible.slice(activeIdx, activeIdx + 14));
+  }, [curated, live, who, visible, activeIdx]);
 
   // Counted over everything, so the chip does not shrink while you use it.
+  /** Nothing to go on yet, so the most useful button is the one that fixes that. */
+  const untaught = useMemo(() => minds().every(p => ratingsOf(p).size < 5), [state]);
+
   const mineCount = useMemo(
-    () => shows.reduce((n, s) => n + (mineIds.has(bucketOf(s)) ? 1 : 0), 0),
-    [shows, mineIds],
+    () => whole.reduce((n, s) => n + (mineIds.has(bucketOf(s)) ? 1 : 0), 0),
+    [whole, mineIds],
   );
 
   /**
@@ -182,9 +248,14 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
    * nearest real card. This sets the window and leaves the scrolling to the
    * effect below, which runs once the target row exists.
    */
-  const goToRow = useCallback(i => { jumpTo.current = i; setActiveIdx(i); }, []);
+  // Counted, because asking for the row you are already on changes nothing else:
+  // the request used to sit there and go off on your first scroll, dragging you
+  // back to the top.
+  const [jumps, setJumps] = useState(0);
+  const goToRow = useCallback(i => { jumpTo.current = i; setActiveIdx(i); setJumps(n => n + 1); }, []);
 
-  const topKey = visible[0]?.key;
+  // The short list holds still by itself; only the long ones can shift underneath.
+  const topKey = curated ? `${who}|${deck.n}` : visible[0]?.key;
   useEffect(() => { goToRow(0); }, [state.profileId, topKey, goToRow]);
 
   /**
@@ -229,6 +300,17 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     // its trailer.
   }, [visible.length, isGrid]);
 
+  // When a card leaves or an undo puts one back, the browser tries to follow the
+  // card it was resting on, which lands you one off. The place is what holds.
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root || !cardH || jumpTo.current != null) return;
+    const y = Math.min(activeIdx, visible.length - 1) * cardH;
+    if (Math.abs(root.scrollTop - y) > cardH / 2) root.scrollTop = y;
+    // Only when the list itself changes: this must never fight a scroll.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
+
   // Mark as seen so Tonight can avoid re-suggesting what you just scrolled past.
   //
   // Only in the feed. A tile going past in the grid is not the same as having
@@ -262,7 +344,7 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     if (activeIdx !== i) { setActiveIdx(i); return; }
     jumpTo.current = null;
     root.scrollTo({ top: i * root.clientHeight, behavior: 'instant' });
-  }, [isGrid, activeIdx]);
+  }, [isGrid, activeIdx, jumps, visible.length > 0]);
 
   // Enrich the active card and the next two. Nothing further ahead.
   //
@@ -272,7 +354,10 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
   // protecting — so nothing ever finished and every card read
   // "looking for a trailer" forever.
   useEffect(() => {
-    let cancelled = false;
+    // Nothing here is cancelled when you scroll on. It used to be, and a card
+    // whose lookup was cut off was never asked about again: it said "Finding a
+    // trailer" for ever.
+    const cancelled = false;
     // The grid shows posters, which are already in the baked row. Enriching
     // from it would fire trailer and provider lookups for shows nobody has
     // opened, which is the opposite of why the grid exists.
@@ -281,9 +366,7 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
       .map(i => visible[i]).filter(s => s && !claimed.current.has(s.key));
     if (!want.length) return;
 
-    (async () => {
-      for (const show of want) {
-        if (cancelled) return;
+    want.forEach(async show => {
         claimed.current.add(show.key);
 
         const curated = getEnding(show.tvmazeId);
@@ -353,7 +436,7 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
             // availability is unknown rather than just that it is.
             providers: { available: false, reason },
           } }));
-          continue;
+          return;
         }
 
         const [trailer, providers, extra] = await Promise.all([
@@ -384,18 +467,20 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
             backdrop: extra.available ? extra.backdrop : backdropUrl(match.backdrop_path),
           },
         }));
-      }
-    })();
-
-    return () => { cancelled = true; };
+    });
   }, [activeIdx, visible, isGrid]);
+
+  const overlay = useRef(null);
+  const onDrag = useCallback(style => { if (overlay.current) Object.assign(overlay.current.style, style); }, []);
 
   const handleOpen = useCallback(show => onOpen(show, enrichment[show.key]), [onOpen, enrichment]);
   const handleSave = useCallback((show, opts) => {
-    if (opts?.viaSwipe || opts?.viaDoubleTap) {
-      recordSwipe(featuresOf(show), true);
-      actions.save(show, opts);
-    } else actions.toggleSave(show);
+    if (opts?.viaSwipe || opts?.viaDoubleTap) recordSwipe(featuresOf(show), true);
+    if (!opts?.viaSwipe) {
+      setLeaving(show.key);
+      setTimeout(() => setLeaving(k => (k === show.key ? null : k)), 750);
+    }
+    actions.save(show, opts);
   }, []);
 
   /**
@@ -415,23 +500,28 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     if (!isWatched) recordSwipe(featuresOf(show), true);
   }, [state.watched]);
 
-  const handleLoved = useCallback(show => {
-    const isLoved = Boolean(state.saved[show.key]?.loved);
-    // Loving something implies having seen it, which is why this writes both.
-    if (isLoved) actions.toggleSave(show);
-    else { actions.declareFinished(show, { loved: true, on: true }); recordSwipe(featuresOf(show), true); }
-  }, [state.saved]);
+  const handleRate = useCallback((show, v) => {
+    actions.rate(state.profileId, show, v, { undoable: true });
+    recordSwipe(featuresOf(show), v !== 'meh');
+  }, [state.profileId]);
+
+  /** The live provider list when there is one, else where it usually lives. */
+  const homeFor = (show, e) => {
+    const a = availability(e?.providers, state.services);
+    if (a?.known) return a.onMine.length ? { name: a.onMine[0].canon, usually: false } : null;
+    return homeOf(show, mineIds);
+  };
   const handleHide = useCallback(show => {
     recordSwipe(featuresOf(show), false);
     actions.notForMe(show);
   }, []);
 
-  if (loading && !visible.length) {
+  if (!visible.length && (loading || !shows.length || (curated && !live))) {
     return (
       <div className="grid h-screen-d place-items-center">
         <div className="flex flex-col items-center gap-3 text-haze-400">
           <Loader2 className="animate-spin" size={26} />
-          <p className="text-sm">Loading the feed…</p>
+          <p className="text-sm">{state.isTogether ? 'Picking for the two of you' : 'Picking for you'}</p>
         </div>
       </div>
     );
@@ -464,13 +554,14 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
     <div className="relative">
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-start
                       justify-between px-safe pt-safe">
-        <div className="pointer-events-auto flex flex-col items-start gap-1.5">
+        <div className="pointer-events-auto flex items-center gap-2">
           <ProfileBar collapsed />
-          <span className="rounded-full glass px-3 py-1 text-[11px] text-haze-300">
+          <span className="max-w-[9.5rem] text-[12px] leading-tight text-haze-300">
             {/* "12 / 457" is a position, and the grid has no single position.
                 Showing one anyway would be a number that means nothing. */}
-            {isGrid ? `${visible.length.toLocaleString()} shows`
-                    : `${(activeIdx + 1).toLocaleString()} / ${visible.length.toLocaleString()}`}
+            {isGrid ? `${visible.length.toLocaleString()} shows${curated ? (state.isTogether ? ' for you both' : ' for you') : ''}`
+              : curated ? `${live ? `${activeIdx + 1} of ${visible.length} ` : ''}${state.isTogether ? 'for you both' : 'for you'}`
+              : `${(activeIdx + 1).toLocaleString()} / ${visible.length.toLocaleString()}`}
             {state.collectionFilter && (
               <span className="text-mint"> · {
                 COLLECTIONS.find(c => c.id === state.collectionFilter)?.name
@@ -478,16 +569,16 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
             )}
             {state.serviceFilter
               ? <span className="text-mint"> · {bucketName(state.serviceFilter)}</span>
-              : meta?.total > visible.length && (
+              : !curated && meta?.total > visible.length && (
                   <span className="text-haze-400"> of {meta.total.toLocaleString()}</span>
                 )}
-            {meta?.loaded === 'core' && <span className="text-gold"> · loading more</span>}
+            {!curated && meta?.loaded === 'core' && <span className="text-gold"> · loading more</span>}
           </span>
         </div>
         <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => actions.setFeedView(isGrid ? 'feed' : 'grid')}
+            onClick={() => { jumpTo.current = activeIdx; actions.setFeedView(isGrid ? 'feed' : 'grid'); }}
             className="tap rounded-full glass border border-white/15 text-white"
             aria-label={isGrid ? 'Switch to the full-screen feed' : 'Switch to the grid'}
             aria-pressed={isGrid}
@@ -496,7 +587,13 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
           </button>
           {/* Offered rather than done to you: the feed holds still while you
               swipe, and you decide when to let it re-read what it learned. */}
-          {pendingLessons >= 4 && (
+          {curated && !isGrid && live && untaught && (
+            <button type="button" onClick={onRound}
+                    className="tap rounded-full bg-mint px-3.5 text-[13px] font-semibold text-ink-950 active:scale-95">
+              Teach it
+            </button>
+          )}
+          {!curated && pendingLessons >= 4 && (
             <button
               type="button"
               onClick={onRerank}
@@ -509,9 +606,9 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
           )}
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => { onRefresh(); }}
             className="tap rounded-full glass border border-white/15 text-white"
-            aria-label="Refresh the feed"
+            aria-label="Show me others"
           >
             <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
           </button>
@@ -538,7 +635,21 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
           onHide={handleHide}
         />
       ) : (
-      <div ref={containerRef} className="feed-scroll h-screen-d overflow-y-scroll">
+      <div ref={containerRef} className="feed-scroll relative h-screen-d overflow-y-scroll">
+        {/* One player for the whole feed, laid over the card that is up and
+            scrolling with it. Building one per card meant a second or more of
+            loading each time, and a phone forgets the sound was allowed. */}
+        {cardH > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 z-20 overflow-hidden"
+               style={{ top: activeIdx * cardH, height: cardH }}>
+            <div ref={overlay} className="feed-body absolute inset-0">
+              <div className="feed-media relative overflow-hidden">
+                <TrailerLayer card={visible[activeIdx]?.key} muted={muted} onToggleMute={() => setMuted(m => !m)}
+                  videoKey={paused ? null : enrichment[visible[activeIdx]?.key]?.trailerKey || null} />
+              </div>
+            </div>
+          </div>
+        )}
         {/*
           Only the cards around you exist. Everything above and below is a
           single spacer of the exact remaining height.
@@ -564,22 +675,18 @@ export default function FeedScreen({ shows, meta, loading, onOpen, onRefresh,
             <div key={show.key} data-idx={i}>
               <FeedCard
                 show={rich}
+                why={show._why}
                 index={i}
                 active={isActive}
                 enriched={e}
-                trailerKey={isActive ? e?.trailerKey : null}
-                availability={availability(e?.providers, state.services)}
-                time={totalTime(rich)}
-                muted={muted}
-                onToggleMute={() => setMuted(m => !m)}
+                home={homeFor(show, e)}
+                onDrag={onDrag}
                 onOpen={handleOpen}
                 onSave={handleSave}
                 onHide={handleHide}
                 onWatched={handleWatched}
-                onLoved={handleLoved}
+                onRate={handleRate}
                 saved={Boolean(state.saved[show.key])}
-                watched={Boolean(state.watched[show.key])}
-                loved={Boolean(state.saved[show.key]?.loved)}
               />
             </div>
           );

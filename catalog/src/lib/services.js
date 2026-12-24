@@ -26,6 +26,8 @@
  * does not have, and inventing it would be exactly the lie this app is built
  * to avoid.
  */
+import { pickOf } from './picks.js';
+
 
 /**
  * id, display name, the colour of the chip, and every spelling that counts.
@@ -129,6 +131,8 @@ export const STREAMERS = SERVICES.filter(s => s.tier === 'streamer');
 
 /** The sentinel bucket meaning "anything on a service I pay for". */
 export const MINE = 'mine';
+/** Every show there is, as a choice of its own now that the short list is the default. */
+export const ALL = 'all';
 
 /** Which service ids a profile's service list refers to. */
 export function subscribedIds(mine = []) {
@@ -144,6 +148,7 @@ export function subscribedIds(mine = []) {
 export function bucketName(id) {
   if (!id) return null;
   if (id === MINE) return 'Your services';
+  if (id === ALL) return 'Everything';
   if (id.startsWith('ch:')) return id.slice(3);
   return serviceById(id)?.name || id;
 }
@@ -191,3 +196,56 @@ export function countByService(shows, { min = 12, mine = [] } = {}) {
                              grouped: !id.startsWith('ch:'), yours: subscribed.has(id) }))
     .sort((a, b) => rank(a.id) - rank(b.id) || b.count - a.count);
 }
+
+/**
+ * Where a broadcaster's shows usually stream in the US.
+ *
+ * A channel is not something you subscribe to, so without this an FX show told
+ * a Hulu subscriber nothing. These are the standing homes, and a home is not a
+ * promise: it is always worded "usually on", never "on".
+ */
+const ALIAS = { Netflix: 'netflix', Hulu: 'hulu', HBO: 'hbo', 'Prime Video': 'prime' };
+const USUALLY = { fx: 'hulu', abc: 'hulu', fox: 'hulu', nbc: 'peacock', cbs: 'paramount',
+                  showtime: 'paramount', adultswim: 'hbo' };
+
+/**
+ * Is this show at home on something this person pays for?
+ *
+ * @returns {{ id, name, mine:boolean, usually:boolean }|null} null when its
+ *   channel says nothing about streaming, which is most of the world's
+ *   broadcasters, and must not be read as "not available".
+ */
+export function homeOf(show, mineIds) {
+  const s = serviceOf(show);
+  // A show made for one channel and streamed on another, where I know which.
+  const known = SERVICES.find(x => x.name === pickOf(show)?.on || x.id === ALIAS[pickOf(show)?.on]);
+  if (known) return { id: known.id, name: known.name, mine: Boolean(mineIds?.has(known.id)), usually: true };
+  if (!s) return null;
+  if (s.tier === 'streamer') {
+    if (mineIds?.has(s.id)) return { id: s.id, name: s.name, mine: true, usually: false };
+    const via = USUALLY[s.id];
+    if (via && mineIds?.has(via)) return { id: via, name: serviceById(via).name, mine: true, usually: true };
+    return { id: s.id, name: s.name, mine: false, usually: false };
+  }
+  const via = USUALLY[s.id];
+  // A network's back catalogue is scattered. This only holds for its later years.
+  const last = Number(String(show.ended || (show.airing ? 2100 : show.premiered) || 0).slice(0, 4));
+  if (!via || last < 2010) return null;
+  return { id: via, name: serviceById(via).name, mine: Boolean(mineIds?.has(via)), usually: true };
+}
+
+const q = encodeURIComponent;
+const SEARCH = {
+  netflix: n => `https://www.netflix.com/search?q=${q(n)}`,
+  prime: n => `https://www.amazon.com/s?k=${q(n)}&i=instant-video`,
+  hbo: n => `https://play.hbomax.com/search/result?q=${q(n)}`,
+  apple: n => `https://tv.apple.com/search?term=${q(n)}`,
+  disney: n => `https://www.disneyplus.com/browse/search?q=${q(n)}`,
+  hulu: n => `https://www.hulu.com/search?q=${q(n)}`,
+  peacock: n => `https://www.peacocktv.com/watch/search?q=${q(n)}`,
+  paramount: n => `https://www.paramountplus.com/search/?q=${q(n)}`,
+};
+/** A search for this title inside its service, or null when we have no link. */
+export const openIn = (show, home) => (home && SEARCH[home.id] ? SEARCH[home.id](show.name) : null);
+/** Every service at once, live. The honest answer to "is it still on there?" */
+export const checkEverywhere = show => `https://www.justwatch.com/us/search?q=${q(show.name)}`;

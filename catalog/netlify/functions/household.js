@@ -5,8 +5,8 @@
  * "what suits both of you" would be computed from one person's data.
  *
  * Shape: one blob per household holding each profile keyed by id, with the
- * profile's own updatedAt. Merging is last-write-wins per profile, which is
- * almost never a real conflict because each profile is edited on one phone.
+ * profile's own updatedAt. Merging is per show, by the same rules the phones use
+ * (src/lib/merge.js), because Together is edited on both of them.
  *
  * PRIVACY, stated plainly because it matters: a household code is a random
  * string, not a password. Anyone who knows the code can read and write that
@@ -15,6 +15,7 @@
  * the code as a secret that protects anything else.
  */
 import { getStore } from '@netlify/blobs';
+import { mergeProfile, entryTime } from '../../src/lib/merge.js';
 
 /**
  * Strong consistency is not optional here. Blobs reads are eventually
@@ -34,22 +35,51 @@ const json = (statusCode, body) => ({
 });
 
 /** Keep only the fields we sync, so a client cannot stuff arbitrary data in. */
-function cleanProfile(p) {
+export function cleanProfile(p) {
   if (!p || typeof p !== 'object') return null;
-  const cap = (obj, n) => Object.fromEntries(Object.entries(obj || {}).slice(0, n));
+  // Over the limit, the newest survive. It used to be the first n, so a long
+  // list stopped accepting anything new.
+  const cap = (obj, n) => {
+    const all = Object.entries(obj || {});
+    return Object.fromEntries(all.length <= n ? all
+      : all.sort((a, b) => entryTime(b[1]) - entryTime(a[1])).slice(0, n));
+  };
+  const t = p.tonight;
   return {
     name: String(p.name || '').slice(0, 24),
     emoji: String(p.emoji || '').slice(0, 4),
     services: Array.isArray(p.services) ? p.services.slice(0, 40).map(s => String(s).slice(0, 40)) : [],
-    saved: cap(p.saved, 500),
-    watched: cap(p.watched, 500),
-    notForMe: cap(p.notForMe, 1000),
+    saved: cap(p.saved, 1500),
+    watched: cap(p.watched, 2000),
+    notForMe: cap(p.notForMe, 2000),
+    rated: cap(p.rated, 2000),
+    // Removals. Without these a deleted show came back from the other phone.
+    gone: cap(p.gone, 400),
     seen: cap(p.seen, 500),
     providerLog: cap(p.providerLog, 300),
     moodLog: Array.isArray(p.moodLog) ? p.moodLog.slice(-100) : [],
-    taste: { explicit: cap(p.taste?.explicit, 60) },
+    taste: { explicit: cap(p.taste?.explicit, 60), tags: cap(p.taste?.tags, 40),
+             englishOnly: Boolean(p.taste?.englishOnly) },
+    tonight: t && typeof t.key === 'string'
+      ? { key: t.key.slice(0, 40), name: String(t.name || '').slice(0, 200),
+          poster: t.poster ? String(t.poster).slice(0, 300) : null, at: Number(t.at) || 0 }
+      : t === null ? null : undefined,
     updatedAt: Number(p.updatedAt) || 0,
   };
+}
+
+/** Fold what one phone sent into what the household has. Pure, for the tests. */
+export function foldIn(profiles, incoming) {
+  const merged = { ...profiles };
+  const applied = [];
+  for (const [id, raw] of Object.entries(incoming || {}).slice(0, 10)) {
+    if (!/^[a-z0-9_-]{1,24}$/.test(id)) continue;
+    const clean = cleanProfile(raw);
+    if (!clean) continue;
+    const next = merged[id] ? mergeProfile(merged[id], clean) : clean;
+    if (next !== merged[id]) { merged[id] = next; applied.push(id); }
+  }
+  return { merged, applied };
 }
 
 /**
@@ -89,28 +119,21 @@ export default async (req) => {
     try { body = await req.json(); }
     catch { return Response.json({ error: 'bad_json' }, { status: 400 }); }
 
-    const incoming = body?.profiles || {};
-    const doc = (await store.get(code, { type: 'json' }).catch(() => null)) || { profiles: {} };
-
-    const merged = { ...doc.profiles };
-    const applied = [];
-    for (const [id, raw] of Object.entries(incoming).slice(0, 10)) {
-      if (!/^[a-z0-9_-]{1,24}$/.test(id)) continue;
-      const clean = cleanProfile(raw);
-      if (!clean) continue;
-      const cur = merged[id];
-      // Last write wins per profile.
-      if (!cur || (clean.updatedAt || 0) > (cur.updatedAt || 0)) {
-        merged[id] = clean;
-        applied.push(id);
-      }
+    // Two phones can push in the same second. The write only lands if nobody
+    // else wrote since the read; otherwise read again and fold in again.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const cur = await store.getWithMetadata(code, { type: 'json' }).catch(() => null);
+      const { merged, applied } = foldIn(cur?.data?.profiles || {}, body?.profiles);
+      const next = { profiles: merged, updatedAt: Date.now() };
+      const res = await store.setJSON(code, next,
+        cur?.etag ? { onlyIfMatch: cur.etag } : { onlyIfNew: true });
+      if (res?.modified === false) continue;
+      // Hand back the merged state so the caller can adopt anything newer than
+      // what it sent, in one round trip.
+      return Response.json({ ...next, applied }, { headers: { 'Cache-Control': 'no-store' } });
     }
-
-    const next = { profiles: merged, updatedAt: Date.now() };
-    await store.setJSON(code, next);
-    // Hand back the merged state so the caller can adopt anything newer than
-    // what it sent, in one round trip.
-    return Response.json({ ...next, applied }, { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ error: 'busy', message: 'The other phone is saving too. Try again.' },
+      { status: 409, headers: { 'Cache-Control': 'no-store' } });
   }
 
   return Response.json({ error: 'method_not_allowed' }, { status: 405 });

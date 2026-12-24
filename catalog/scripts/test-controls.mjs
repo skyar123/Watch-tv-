@@ -49,7 +49,7 @@ await page.waitForFunction(() => !document.body.textContent.includes('loading mo
 await page.waitForTimeout(1500);
 
 console.log('every action has a control you can read');
-for (const label of ['Info', 'Save', 'Seen it', 'Love it', 'Not for me']) {
+for (const label of ['Info', 'Save', 'Seen it', 'Not for me']) {
   check(`"${label}" is on the card`,
         await page.locator(`.feed-card button[aria-label="${label}"]`).count() > 0);
 }
@@ -68,7 +68,7 @@ check('every visible control is at least 44pt', small.length === 0, small.join('
 
 const hideBox = await page.locator('.feed-card button[aria-label="Not for me"]').first()
   .boundingBox();
-check('Not for me is the biggest control on the card', hideBox.width >= 56,
+check('Not for me is a big target', hideBox.width >= 56,
       `${Math.round(hideBox.width)}px wide`);
 
 console.log('the rail does not sit on the words');
@@ -95,7 +95,7 @@ check('a heart burst appeared', await page.locator('.animate-burst').count() > 0
 const saved = (await profile()).saved || {};
 check('it saved the show', Object.keys(saved).length === 1, Object.values(saved).map(s => s.name).join());
 await page.waitForTimeout(900);
-check('and the card is still the one you hearted', (await topCard()) === before,
+check('and then it leaves the feed, because it is on your list', (await topCard()) !== before,
       `${before} -> ${await topCard()}`);
 check('no detail sheet opened behind it',
       await page.locator('[role="dialog"], .sheet').count() === 0);
@@ -109,6 +109,8 @@ console.log('"Seen it" and "Love it" record the strong signals');
  */
 const toRetire = await topCard();
 await page.locator('.feed-card button[aria-label="Seen it"]').first().click();
+check('it asks how it was, in three words', await page.locator('.feed-card button[aria-label="Meh"]').count() === 1);
+await page.locator('.feed-card button[aria-label="No opinion"]').first().click();
 await page.waitForTimeout(900);
 check('Seen it marks the show watched', Object.keys((await profile()).watched || {}).length === 1);
 check('and the show leaves the feed straight away', (await topCard()) !== toRetire,
@@ -117,7 +119,8 @@ check('without being recorded as a dislike',
       Object.keys((await profile()).notForMe || {}).length === 0);
 
 const toLove = await topCard();
-await page.locator('.feed-card button[aria-label="Love it"]').first().click();
+await page.locator('.feed-card button[aria-label="Seen it"]').first().click();
+await page.locator('.feed-card button[aria-label="Loved"]').first().click();
 await page.waitForTimeout(900);
 const p2 = await profile();
 check('Love it records loved AND watched',
@@ -175,7 +178,6 @@ check('the card still fills one screen', Math.abs(land.cardH - land.viewH) <= 2,
       `card ${land.cardH}px, viewport ${land.viewH}px`);
 check('no control is pushed off the screen', land.offscreen.length === 0, land.offscreen.join(', '));
 check('no horizontal overflow in landscape', land.overflow <= 0, `${land.overflow}px`);
-check('the rail lies down when the screen is short', land.railRow === 'row', land.railRow);
 check('and nothing is buried under the bottom nav', land.buried.length === 0, land.buried.join(', '));
 await page.screenshot({ path: 'shots/22-landscape.png' });
 
